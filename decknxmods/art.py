@@ -84,7 +84,7 @@ def export_art(out_dir: str) -> dict[str, str]:
     cover.blit(_emblem(300), (150, 220))
     _title(cover, (300, 620), 78)
     f = _font(26)
-    sub = f.render("Nexus Mods na Steam Decku", True, (139, 152, 165))
+    sub = f.render("Nexus Mods on Steam Deck", True, (139, 152, 165))
     cover.blit(sub, sub.get_rect(center=(300, 700)))
     files["cover.png"] = cover
 

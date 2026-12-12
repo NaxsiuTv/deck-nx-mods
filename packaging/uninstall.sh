@@ -9,6 +9,6 @@ rm -f "$DATA/applications/decknxmods.desktop" "$DATA/icons/hicolor/256x256/apps/
 command -v update-desktop-database >/dev/null && update-desktop-database "$DATA/applications" >/dev/null 2>&1 || true
 if [[ "${1:-}" == "--purge" ]]; then
   rm -rf "$DATA/DeckNxMods" "${XDG_CONFIG_HOME:-$HOME/.config}/DeckNxMods" "${XDG_CACHE_HOME:-$HOME/.cache}/DeckNxMods"
-  echo "Usunięto również ustawienia, klucz API, magazyn modów i pobrane archiwa."
+  echo "Also removed settings, API key, mod storage and downloaded archives."
 fi
-echo "DeckNxMods odinstalowany. Skrót w Steam usuń ręcznie (Zarządzaj → Usuń skrót gry spoza Steam)."
+echo "DeckNxMods uninstalled. Remove the Steam shortcut by hand (Manage > Remove non-Steam game)."

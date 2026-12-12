@@ -28,11 +28,11 @@ class NxmLink:
 def parse(url: str) -> NxmLink:
     u = urlparse(url.strip())
     if u.scheme.lower() != "nxm":
-        raise ValueError("To nie jest link nxm://")
+        raise ValueError("Not an nxm:// link")
     parts = [p for p in u.path.split("/") if p]
     # nxm://domain/mods/<id>/files/<fid>
     if len(parts) < 4 or parts[0] != "mods" or parts[2] != "files":
-        raise ValueError(f"Nieobsługiwany link nxm: {url}")
+        raise ValueError(f"Unsupported nxm link: {url}")
     q = parse_qs(u.query)
     return NxmLink(domain=u.netloc.lower(), mod_id=int(parts[1]), file_id=int(parts[3]),
                    key=(q.get("key") or [None])[0], expires=(q.get("expires") or [None])[0],

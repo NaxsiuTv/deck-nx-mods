@@ -384,9 +384,9 @@ class FomodWizard:
         for gi, g in enumerate(self.step.groups):
             n = sum(1 for k in cur if k[0] == gi)
             if g.gtype == "SelectExactlyOne" and n != 1:
-                out.append(f"„{g.name}”: wybierz dokładnie jedną opcję")
+                out.append(f"\"{g.name}\": choose exactly one option")
             elif g.gtype == "SelectAtLeastOne" and n < 1:
-                out.append(f"„{g.name}”: wybierz co najmniej jedną opcję")
+                out.append(f"\"{g.name}\": choose at least one option")
         return out
 
     # -- result

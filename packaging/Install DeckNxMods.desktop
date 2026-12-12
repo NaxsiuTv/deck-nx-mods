@@ -1,8 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Zainstaluj DeckNxMods
-Name[en]=Install DeckNxMods
-Comment=Instaluje DeckNxMods i dodaje go do Steam jako grę spoza Steam
+Name=Install DeckNxMods
+Comment=Installs DeckNxMods and adds it to Steam as a non-Steam game
 Exec=sh -c "konsole --hold -e bash \\"\\$(dirname \\"\\$0\\")/install.sh\\" 2>/dev/null || xterm -hold -e bash \\"\\$(dirname \\"\\$0\\")/install.sh\\"" %k
 Icon=system-software-install
 Terminal=false

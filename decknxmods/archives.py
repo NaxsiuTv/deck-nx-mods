@@ -34,7 +34,7 @@ def detect_format(path: str) -> str:
     ext = os.path.splitext(path)[1].lower().lstrip(".")
     if ext in ("zip", "7z", "rar"):
         return ext
-    raise ArchiveError(f"Nieobsługiwany format archiwum: {os.path.basename(path)}")
+    raise ArchiveError(f"Unsupported archive format: {os.path.basename(path)}")
 
 
 def _bundled_7zz() -> str | None:
@@ -104,7 +104,7 @@ def _extract_py7zr(path: str, dest: str) -> bool:
     try:
         with py7zr.SevenZipFile(path, "r") as z:
             if any(_safe_member(n) is None for n in z.getnames() if n.strip("/\\")):
-                raise ArchiveError("Archiwum zawiera niebezpieczne ścieżki.")
+                raise ArchiveError("The archive contains unsafe paths.")
             z.extractall(path=dest)
         return True
     except ArchiveError:
@@ -112,7 +112,7 @@ def _extract_py7zr(path: str, dest: str) -> bool:
     except Exception as e:  # unsupported filters (BCJ2, etc.) -> try external tools
         if external_tools():
             return False
-        raise ArchiveError(f"Nie udało się rozpakować 7z: {e}") from e
+        raise ArchiveError(f"Could not unpack 7z: {e}") from e
 
 
 def _run(cmd: list[str]) -> None:
@@ -123,7 +123,7 @@ def _run(cmd: list[str]) -> None:
         raise ArchiveError(str(e)) from e
     if r.returncode not in (0, 1):  # 7-Zip: 1 = warnings
         raise ArchiveError((r.stderr or r.stdout).decode("utf-8", "replace").strip()[-400:]
-                           or f"kod wyjścia {r.returncode}")
+                           or f"exit code {r.returncode}")
 
 
 def _extract_external(path: str, dest: str, fmt: str) -> None:
@@ -160,7 +160,7 @@ def _extract_external(path: str, dest: str, fmt: str) -> None:
         except Exception as e:  # noqa: BLE001
             errors.append(f"rarfile: {e}")
     if not attempts:
-        raise ArchiveError(f"Brak narzędzia do rozpakowania {fmt.upper()} (7zz/bsdtar/unrar).")
+        raise ArchiveError(f"No tool available to unpack {fmt.upper()} (7zz/bsdtar/unrar).")
     raise ArchiveError("; ".join(errors))
 
 

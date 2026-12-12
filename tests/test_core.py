@@ -457,3 +457,125 @@ def test_settings_adult_and_redaction(env):
     from decknxmods import log
     log.register_secret("SECRETKEY1234567890")
     assert "SECRET" not in log.redact("apikey: SECRETKEY1234567890 and ghp_abcdef123")
+
+
+# ------------------------------------------------------------------ v0.3.0
+def test_gfx_scaling_is_resolution_independent():
+    pygame = pytest.importorskip("pygame")
+    from decknxmods.ui import gfx
+    old = gfx.SCALE
+    try:
+        gfx.set_scale(1.5)
+        assert gfx.S(100) == 150
+        assert gfx.R((10, 20, 100, 50)) == pygame.Rect(15, 30, 150, 75)
+        assert gfx.to_logical((300, 150)) == (200, 100)
+        # adjacent logical rects never leave a gap after scaling
+        a, b = gfx.R((0, 0, 33, 10)), gfx.R((33, 0, 33, 10))
+        assert a.right == b.left
+        pygame.font.init()
+        w1 = gfx.text_size("Download & Install", 20, True)[0]
+        gfx.set_scale(1.0)
+        w2 = gfx.text_size("Download & Install", 20, True)[0]
+        assert abs(w1 - w2) <= 3          # logical text metrics are scale independent
+    finally:
+        gfx.set_scale(old)
+
+
+def test_theme_colours_and_ascii_only_ui_strings():
+    from decknxmods.ui import gfx
+    assert gfx.BG == (13, 15, 18) and gfx.PANEL == (24, 27, 32) and gfx.LINE == (42, 47, 56)
+    assert gfx.ACCENT == (217, 38, 169) and gfx.ACCENT_DIM == (176, 28, 136)
+    import pathlib, re
+    root = pathlib.Path(__file__).resolve().parent.parent / "decknxmods"
+    bad = []
+    for f in list(root.glob("*.py")) + list((root / "ui").glob("*.py")):
+        for i, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+            if re.search(r"[←-⇿■-◿…ąćęłńóśźż]", line):
+                bad.append(f"{f.name}:{i}")
+    assert not bad, f"arrows / ellipsis / Polish letters left in code: {bad}"
+
+
+@pytest.mark.parametrize("size", ["1280x800", "1920x1200"])
+def test_selftest_renders_at_native_sizes(tmp_path, size):
+    import subprocess
+    import sys
+    env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", DECKNXMODS_SIZE=size,
+               HOME=str(tmp_path), USERPROFILE=str(tmp_path), XDG_CONFIG_HOME=str(tmp_path / "c"),
+               XDG_DATA_HOME=str(tmp_path / "d"), XDG_CACHE_HOME=str(tmp_path / "k"))
+    r = subprocess.run([sys.executable, "-m", "decknxmods", "--selftest"], env=env, capture_output=True,
+                       text=True, timeout=180)
+    assert r.returncode == 0 and "selftest OK" in r.stdout, r.stdout + r.stderr
+
+
+def test_set_api_key_cli_keeps_other_settings(env, monkeypatch):
+    import io
+    import json
+    import sys
+    _, config, _, _ = env
+    config.atomic_write_json(config.SETTINGS_FILE, {"keep_archives": False, "parallel_downloads": 3})
+    from decknxmods import app as appmod
+    monkeypatch.setattr(sys, "stdin", io.StringIO("abcdefghijklmnopqrstuvwxyz012345\n"))
+    assert appmod.main(["--set-api-key"]) == 0
+    data = json.load(open(config.SETTINGS_FILE, encoding="utf-8"))
+    assert data["api_key"].startswith("abcdef") and data["keep_archives"] is False
+    assert data["parallel_downloads"] == 3
+    monkeypatch.setattr(sys, "stdin", io.StringIO("tooshort\n"))
+    assert appmod.main(["--set-api-key"]) == 1
+    assert json.load(open(config.SETTINGS_FILE, encoding="utf-8"))["api_key"].startswith("abcdef")
+
+
+def test_new_settings_defaults_and_validation(env):
+    _, config, _, _ = env
+    config.atomic_write_json(config.SETTINGS_FILE, {"download_ahead": 99, "touch_speed": 7})
+    s = config.Settings.load()
+    assert s.download_ahead == 2 and s.touch_speed == 1.0 and s.show_hints is True
+
+
+def test_multiple_controllers_work_at_once():
+    pygame = pytest.importorskip("pygame")
+    from decknxmods.ui import input as inp
+    m = inp.InputMapper()
+    down = lambda iid, btn: pygame.event.Event(pygame.CONTROLLERBUTTONDOWN, button=btn, instance_id=iid)
+    up = lambda iid, btn: pygame.event.Event(pygame.CONTROLLERBUTTONUP, button=btn, instance_id=iid)
+    dpad_d, dpad_u = pygame.CONTROLLER_BUTTON_DPAD_DOWN, pygame.CONTROLLER_BUTTON_DPAD_UP
+    assert m.handle(down(1, pygame.CONTROLLER_BUTTON_A)) == [inp.A]          # built-in pad
+    assert m.handle(down(2, pygame.CONTROLLER_BUTTON_B)) == [inp.B]          # external pad
+    assert m.handle(down(1, dpad_d)) == [inp.DOWN]
+    assert m.handle(down(2, dpad_u)) == [inp.UP]
+    m.handle(up(1, dpad_d))                                                  # releasing one pad ...
+    assert m.held.get("dpad:2") == inp.UP and "dpad:1" not in m.held          # ... keeps the other's repeat
+    m.handle(pygame.event.Event(pygame.JOYDEVICEREMOVED, instance_id=2))
+    assert not any(k.startswith("dpad:2") for k in m.held)
+
+
+def test_download_ahead_buffer(env):
+    _, config, games, mm = env
+    from decknxmods.downloads import DownloadManager, Task
+    s = config.Settings.load()
+    s.download_ahead, s.unpack_ahead = 2, True
+    dm = DownloadManager(lambda: None, mm.ModManager(s), s)
+    g = games.load_games()[0]
+    waiting = [Task(game=g, name=f"m{i}") for i in range(2)]
+    for t in waiting:
+        t.state = "waiting"
+    dm.tasks += waiting[:1]
+    assert not dm._buffer_full()
+    dm.tasks += waiting[1:]
+    assert dm._buffer_full()
+    s.unpack_ahead = False
+    assert not dm._buffer_full()
+
+
+def test_report_is_anonymised(env, monkeypatch):
+    tmp, config, _, _ = env
+    from decknxmods import log
+    log.register_identity("CoolNexusUser")
+    log.register_secret("SECRETKEY1234567890")
+    out = log.redact(f"{tmp}/DeckNxMods and CoolNexusUser used SECRETKEY1234567890")
+    assert "CoolNexusUser" not in out and "SECRETKEY" not in out and str(tmp) not in out
+
+
+def test_english_helpers():
+    from decknxmods.nexus import files_pl, human_count
+    assert files_pl(1) == "1 file" and files_pl(5) == "5 files"
+    assert human_count(874_400) == "874k" and human_count(3_100) == "3.1k" and human_count(2_500_000) == "2.5M"

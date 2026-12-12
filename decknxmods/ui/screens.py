@@ -1,4 +1,4 @@
-"""All application screens."""
+"""Home, mod detail, downloads, settings and game-profile screens."""
 from __future__ import annotations
 
 import glob
@@ -8,13 +8,13 @@ import time
 
 import pygame
 
-from .. import APP_NAME, __version__, archives, config, log, steam, updates
+from .. import APP_NAME, __version__, config, log, steam
 from ..downloads import Task
 from ..games import INSTALL_MODES, LOAD_ORDER_MODES, GameProfile, delete_user_game, save_user_game, slugify
-from ..nexus import SORTS, NexusError, PremiumRequired, human_count, human_size, strip_markup
+from ..nexus import human_count, human_size, strip_markup
 from . import gfx
 from . import input as inp
-from .base import KeyboardDialog, MenuDialog, Screen, confirm, message
+from .base import KeyboardDialog, MenuDialog, Screen, confirm, message, read_clipboard
 from .gfx import W, H, HEADER_H, FOOTER_H
 
 CONTENT_TOP = HEADER_H
@@ -38,25 +38,25 @@ def start_download(app, game, task) -> None:
     """Validate prerequisites (API key, game folder, Premium) and queue a download."""
     s = app.settings
     if not s.api_key:
-        message(app, "Brak klucza API", "Aby pobierać mody, wpisz swój osobisty klucz API "
-                                        "Nexus Mods w Ustawieniach.")
+        message(app, "API key missing", "To download mods, paste your personal Nexus Mods API key in "
+                                        "Settings > Account & API.")
         return
     if not game.game_dir(s.extra_library_paths):
-        message(app, "Nie znaleziono gry",
-                f"Nie znaleziono folderu gry {game.name}. Zainstaluj grę w Steam albo ustaw "
-                "ścieżkę ręcznie (MENU → Edytuj profil gry).")
+        message(app, "Game not found",
+                f"The folder of {game.name} was not found. Install the game in Steam or set its path "
+                "manually (MENU > Edit game profile).")
         return
 
     def go():
         app.downloads.submit(task)
-        app.toast(f"Pobieranie: {task.file_name or task.name}", "info")
+        app.toast(f"Downloading: {task.file_name or task.name}", "info")
 
     if not s.nexus_premium:
-        confirm(app, "Konto bez Premium",
-                "Nexus Mods pozwala na bezpośrednie pobieranie z aplikacji tylko kontom Premium. "
-                "Na koncie Free pobierz archiwum w przeglądarce (lub przycisk „Mod Manager Download” – "
-                "link nxm:// trafi do DeckNxMods), a potem zainstaluj je z zakładki „Pobrane”.\n\n"
-                "Spróbować pobrać mimo to?", go, yes="Spróbuj", no="Anuluj")
+        confirm(app, "Free account",
+                "Nexus Mods only allows direct downloads from apps for Premium accounts. With a Free account, "
+                "download the archive in a browser (or use the \"Mod Manager Download\" button - the nxm:// link "
+                "opens DeckNxMods) and install it from the \"Downloaded\" tab.\n\nTry downloading anyway?",
+                go, yes="Try anyway", no="Cancel")
         return
     go()
 
@@ -69,6 +69,10 @@ class ScrollGrid:
         self.sel = 0
         self.scroll = 0.0
         self.target = 0.0
+
+    def content_h(self, count: int) -> float:
+        rows = (count + self.cols - 1) // self.cols
+        return max(0, rows * (self.cell_h + self.gap) - self.gap)
 
     def move(self, action: str, count: int) -> bool:
         """Returns False when the move would leave the grid upwards (focus goes elsewhere)."""
@@ -108,8 +112,7 @@ class ScrollGrid:
             self.target = top + self.cell_h - self.view_h
 
     def clamp(self, count: int) -> None:
-        rows = (count + self.cols - 1) // self.cols
-        max_scroll = max(0, rows * (self.cell_h + self.gap) - self.gap - self.view_h)
+        max_scroll = max(0, self.content_h(count) - self.view_h)
         self.target = max(0.0, min(self.target, max_scroll))
         self.sel = max(0, min(self.sel, count - 1)) if count else 0
 
@@ -125,13 +128,18 @@ class ScrollGrid:
         self.scroll = self.target
 
 
+def _small_button(screen, surf, rect, label, fn, primary=False, size=18) -> None:
+    gfx.button(surf, rect, label, screen.t, primary=primary, size=size)
+    screen.add_hit(rect, fn)
+
+
 # ============================================================================ home
 class HomeScreen(Screen):
     COLS = 3
 
     def __init__(self, app):
         super().__init__(app)
-        self.grid = ScrollGrid(self.COLS, 300, 28, CONTENT_BOTTOM - CONTENT_TOP - 150)
+        self.grid = ScrollGrid(self.COLS, 292, 24, CONTENT_BOTTOM - CONTENT_TOP - 130)
         self.detected: dict[str, str | None] = {}
         self.counts: dict[str, int] = {}
         self.refresh()
@@ -154,11 +162,13 @@ class HomeScreen(Screen):
         return len(self.app.games) + 1  # + "add game" tile
 
     def hints(self):
-        h = [("A", "Otwórz"), ("X", "Edytuj grę"), ("Y", "Ustawienia")]
-        if self.app.downloads.tasks:
-            h.append(("VIEW", "Pobrane"))
-        h.append(("B", "Wyjdź"))
-        return h
+        return [("A", "Open"), ("Y", "Settings"), ("X", "Edit game"), ("VIEW", "Downloads"), ("B", "Exit")]
+
+    def open_settings(self) -> None:
+        self.app.push(SettingsScreen(self.app))
+
+    def open_downloads(self) -> None:
+        self.app.push(DownloadsScreen(self.app))
 
     def handle_action(self, a: str) -> None:
         if a in inp.DIRS:
@@ -169,19 +179,19 @@ class HomeScreen(Screen):
             if self.grid.sel < len(self.app.games):
                 self.app.push(GameFormScreen(self.app, self.app.games[self.grid.sel]))
         elif a == inp.Y:
-            self.app.push(SettingsScreen(self.app))
+            self.open_settings()
         elif a == inp.SELECT:
-            self.app.push(DownloadsScreen(self.app))
+            self.open_downloads()
         elif a == inp.START:
             self.app.push(MenuDialog(self.app, APP_NAME, [
-                ("Ustawienia", lambda: self.app.push(SettingsScreen(self.app))),
-                ("Dodaj grę", lambda: self.app.push(GameFormScreen(self.app, None))),
-                ("Pobrane i instalowane", lambda: self.app.push(DownloadsScreen(self.app))),
-                ("Wyjdź", self.app.quit),
+                ("Settings", self.open_settings),
+                ("Add a game", lambda: self.app.push(GameFormScreen(self.app, None))),
+                ("Downloads and installs", self.open_downloads),
+                ("Exit", self.app.quit),
             ]))
         elif a == inp.B:
-            confirm(self.app, "Wyjść z DeckNxMods?", "Wrócisz do Steam.", self.app.quit, yes="Wyjdź",
-                    no="Zostań")
+            confirm(self.app, "Exit DeckNxMods?", "You will return to Steam.", self.app.quit, yes="Exit",
+                    no="Stay")
 
     def open(self, i: int) -> None:
         if i >= len(self.app.games):
@@ -201,26 +211,32 @@ class HomeScreen(Screen):
         surf.fill(gfx.BG)
         s = self.app.settings
         if s.api_key:
-            who = f"Zalogowano: {s.nexus_user}" if s.nexus_user else "Klucz API ustawiony"
-            who += " (Premium)" if s.nexus_premium else ""
+            who = f"Signed in as {s.nexus_user}" if s.nexus_user else "API key set"
+            who += " (Premium)" if s.nexus_premium and s.nexus_user else " (Free)" if s.nexus_user else ""
         else:
-            who = "Brak klucza API – naciśnij Y"
-        self.draw_header(surf, APP_NAME, "Menedżer modów Nexus Mods dla Steam Decka", who)
+            who = "No API key - open Settings"
+        self.draw_header(surf, APP_NAME, "Nexus Mods manager for Steam Deck", back_label="Exit")
+        # touch shortcuts in the header
+        sb = pygame.Rect(W - 28 - 150, (HEADER_H - gfx.BTN_H) // 2, 150, gfx.BTN_H)
+        _small_button(self, surf, sb, "Settings", self.open_settings, primary=True)
+        n_act = self.app.downloads.active_count()
+        db = pygame.Rect(sb.x - 12 - 190, sb.y, 190, gfx.BTN_H)
+        _small_button(self, surf, db, f"Downloads ({n_act})" if n_act else "Downloads", self.open_downloads)
 
-        top = CONTENT_TOP + 28
-        gfx.text(surf, "Twoje gry", (40, top), 24, bold=True)
-        gfx.text(surf, f"{len(self.app.games)} profili · biblioteki Steam: "
-                       f"{len(steam.library_steamapps(s.extra_library_paths))}",
-                 (40, top + 34), 16, gfx.DIM)
-        area = pygame.Rect(40, top + 80, W - 80, CONTENT_BOTTOM - top - 92)
-        cw = (area.w - (self.COLS - 1) * 28) // self.COLS
+        top = CONTENT_TOP + 22
+        gfx.section_title(surf, "Your games", (40, top), 26)
+        gfx.text(surf, f"{len(self.app.games)} profiles  |  Steam libraries: "
+                       f"{len(steam.library_steamapps(s.extra_library_paths))}  |  {who}",
+                 (40, top + 38), 16, gfx.DIM, max_w=W - 80)
+        area = pygame.Rect(40, top + 76, W - 96, CONTENT_BOTTOM - top - 88)
+        cw = (area.w - (self.COLS - 1) * 24) // self.COLS
         ch = self.grid.cell_h
         self.grid.view_h = area.h
-        clip = surf.get_clip()
-        surf.set_clip(area.inflate(16, 16))
+        clip = gfx.get_clip(surf)
+        gfx.set_clip(surf, area.inflate(16, 16))
         for i in range(self.count):
-            r = pygame.Rect(area.x + (i % self.COLS) * (cw + 28),
-                            area.y + (i // self.COLS) * (ch + 28) - int(self.grid.scroll), cw, ch)
+            r = pygame.Rect(area.x + (i % self.COLS) * (cw + 24),
+                            area.y + (i // self.COLS) * (ch + 24) - int(self.grid.scroll), cw, ch)
             if r.bottom < area.y - 20 or r.top > area.bottom + 20:
                 continue
             focused = i == self.grid.sel
@@ -229,50 +245,53 @@ class HomeScreen(Screen):
                 self._draw_add(surf, r, focused)
             else:
                 self._draw_game(surf, r, self.app.games[i], focused)
-        surf.set_clip(clip)
+        gfx.set_clip(surf, clip)
+        gfx.scrollbar(surf, area.inflate(16, 0), self.grid.scroll, self.grid.content_h(self.count), area.h,
+                      gap=4)
 
     def _draw_add(self, surf, r, focused) -> None:
-        gfx.rrect(surf, gfx.PANEL_HI if focused else gfx.BG2, r, 14)
-        pygame.draw.rect(surf, gfx.LINE, r, 2, border_radius=14)
-        if focused:
-            gfx.focus_ring(surf, r, self.t)
-        pygame.draw.line(surf, gfx.DIM, (r.centerx - 24, r.centery - 20), (r.centerx + 24, r.centery - 20), 5)
-        pygame.draw.line(surf, gfx.DIM, (r.centerx, r.centery - 44), (r.centerx, r.centery + 4), 5)
-        gfx.text(surf, "Dodaj grę", (r.centerx, r.centery + 40), 22, gfx.TEXT, bold=True, anchor="center")
-        gfx.text(surf, "lub edytuj games.json", (r.centerx, r.centery + 68), 16, gfx.DIM, anchor="center")
+        gfx.card(surf, r, focused, 14)
+        gfx.line(surf, gfx.ACCENT, (r.centerx - 24, r.centery - 20), (r.centerx + 24, r.centery - 20), 5)
+        gfx.line(surf, gfx.ACCENT, (r.centerx, r.centery - 44), (r.centerx, r.centery + 4), 5)
+        gfx.text(surf, "Add a game", (r.centerx, r.centery + 40), 22, gfx.TEXT, bold=True, anchor="center")
+        gfx.text(surf, "or edit games.json", (r.centerx, r.centery + 68), 16, gfx.DIM, anchor="center")
 
     def _draw_game(self, surf, r, g: GameProfile, focused) -> None:
-        gfx.rrect(surf, gfx.PANEL_HI if focused else gfx.PANEL, r, 14)
-        img_r = pygame.Rect(r.x, r.y, r.w, int(r.w * 215 / 460))
+        gfx.card(surf, r, focused, 14)
+        img_r = pygame.Rect(r.x + 1, r.y + 1, r.w - 2, int((r.w - 2) * 215 / 460))
         src = steam.local_header_image(g.steam_appid) if g.steam_appid else None
         if not src and g.steam_appid:
             src = steam.header_image_url(g.steam_appid)
         img = self.app.images.get(src, img_r.size) if src else None
         if img:
-            surf.blit(gfx.rounded_image(img, 14), img_r.topleft)
+            gfx.blit(surf, gfx.rounded_image(img, 14), img_r.topleft)
         else:
-            surf.blit(gfx.vgradient(img_r.size, (40, 66, 96), gfx.PANEL), img_r.topleft)
+            gfx.blit(surf, gfx.rounded_image(gfx.vgradient(img_r.size, (58, 24, 52), gfx.PANEL), 14),
+                     img_r.topleft)
             gfx.text(surf, g.name, img_r.center, 26, gfx.TEXT, bold=True, anchor="center", max_w=img_r.w - 30)
         y = img_r.bottom + 12
         gfx.text(surf, g.name, (r.x + 16, y), 21, bold=True, max_w=r.w - 32)
-        path = self.detected.get(g.id, "…")
         n = self.counts.get(g.id, 0)
         if g.id not in self.detected:
-            status, col = "Szukam gry…", gfx.DIM
-        elif path:
-            status, col = "Zainstalowana", gfx.OK
+            status, col = "Looking for the game...", gfx.DIM
+        elif self.detected.get(g.id):
+            status, col = "Installed", gfx.OK
         else:
-            status, col = "Nie znaleziono w Steam", gfx.WARN
-        pygame.draw.circle(surf, col, (r.x + 22, y + 42), 5)
+            status, col = "Not found in Steam", gfx.WARN
+        gfx.circle(surf, col, (r.x + 22, y + 42), 5)
         gfx.text(surf, status, (r.x + 34, y + 32), 16, col)
-        gfx.text(surf, f"{n} modów", (r.right - 16, y + 32), 16, gfx.DIM, anchor="topright")
+        gfx.text(surf, f"{n} mod{'s' if n != 1 else ''}", (r.right - 16, y + 32), 16, gfx.DIM, anchor="topright")
         gfx.text(surf, f"nexusmods.com/{g.nexus_domain}", (r.x + 16, y + 56), 15, gfx.FAINT, max_w=r.w - 32)
-        if focused:
-            gfx.focus_ring(surf, r, self.t)
 
 
 # ====================================================================== mod detail
+CATEGORY_LABELS = {"MAIN": "Main file", "OPTIONAL": "Optional", "UPDATE": "Update",
+                   "MISCELLANEOUS": "Misc", "OLD_VERSION": "Old version"}
+
+
 class ModDetailScreen(Screen):
+    ORDER = ("dl", "sel", "page")
+
     def __init__(self, app, game: GameProfile, mod: dict):
         super().__init__(app)
         self.game = game
@@ -282,9 +301,8 @@ class ModDetailScreen(Screen):
         self.loading = True
         self.files_loading = True
         self.error = ""
-        self.focus = "files"   # files | desc
-        self.file_sel = 0
-        self.file_scroll = 0
+        self.focus = "dl"      # dl | sel | page | desc
+        self.file_id = 0       # chosen file
         self.desc_scroll = 0.0
         self.desc_lines: list[str] | None = None
         self.load()
@@ -305,6 +323,7 @@ class ModDetailScreen(Screen):
         def ok_files(fs):
             self.files = fs
             self.files_loading = False
+            self._pick_default()
 
         def err_files(e):
             self.files_loading = False
@@ -319,33 +338,76 @@ class ModDetailScreen(Screen):
             return self.files
         return [f for f in self.files if f["category"] != "OLD_VERSION"]
 
+    @property
+    def chosen(self) -> dict | None:
+        files = self.visible_files
+        for f in files:
+            if f["file_id"] == self.file_id:
+                return f
+        return files[0] if files else None
+
+    def _pick_default(self) -> None:
+        files = self.visible_files
+        main = [f for f in files if f["category"] == "MAIN"]
+        pick = (main or files or [None])[0]
+        self.file_id = pick["file_id"] if pick else 0
+
     def hints(self):
-        return [("A", "Pobierz i zainstaluj"), ("X", "Strona moda"),
-                ("Y", "Ukryj stare" if self.show_old else "Stare wersje"), ("B", "Wstecz")]
+        return [("A", "Select"), ("X", "Mod page"), ("B", "Back")]
 
     def handle_action(self, a: str) -> None:
-        files = self.visible_files
         if a == inp.B:
             self.close()
         elif a == inp.LEFT:
-            self.focus = "files"
+            if self.focus == "desc":
+                self.focus = "dl"
         elif a == inp.RIGHT:
             self.focus = "desc"
         elif a in (inp.UP, inp.DOWN):
             d = -1 if a == inp.UP else 1
-            if self.focus == "files" and files:
-                self.file_sel = max(0, min(len(files) - 1, self.file_sel + d))
-            else:
+            if self.focus == "desc":
                 self.desc_scroll = max(0.0, self.desc_scroll + d * 52)
+            else:
+                i = self.ORDER.index(self.focus)
+                self.focus = self.ORDER[max(0, min(len(self.ORDER) - 1, i + d))]
         elif a in (inp.LB, inp.RB):
             self.desc_scroll = max(0.0, self.desc_scroll + (-1 if a == inp.LB else 1) * 400)
-        elif a == inp.A and files:
-            self.download(files[self.file_sel])
+        elif a == inp.A:
+            {"dl": self.download_chosen, "sel": self.pick_file, "page": self.open_page,
+             "desc": lambda: None}[self.focus]()
         elif a == inp.X:
-            self.app.open_url(f"https://www.nexusmods.com/{self.game.nexus_domain}/mods/{self.mod['mod_id']}?tab=files")
+            self.open_page()
         elif a == inp.Y:
-            self.show_old = not self.show_old
-            self.file_sel = 0
+            self.toggle_old()
+
+    def open_page(self) -> None:
+        self.app.open_url(f"https://www.nexusmods.com/{self.game.nexus_domain}/mods/{self.mod['mod_id']}?tab=files")
+
+    def toggle_old(self) -> None:
+        self.show_old = not self.show_old
+        if not any(f["file_id"] == self.file_id for f in self.visible_files):
+            self._pick_default()
+
+    def download_chosen(self) -> None:
+        f = self.chosen
+        if f:
+            self.download(f)
+        elif not self.files_loading:
+            message(self.app, "No files", "This mod has no downloadable files for this game.")
+
+    def pick_file(self) -> None:
+        files = self.visible_files
+        if not files:
+            return
+        items = []
+        for f in files:
+            cat = CATEGORY_LABELS.get(f["category"], f["category"].title())
+            size_txt = f"  -  {human_size(f['size'])}" if f.get("size") else ""
+            items.append((f"{f['name']}  -  v{f['version']}{size_txt}  [{cat}]",
+                          (lambda fid=f["file_id"]: setattr(self, "file_id", fid))))
+        items.append(("Hide older versions" if self.show_old else "Show older versions", self.toggle_old))
+        sel = next((i for i, f in enumerate(files) if f["file_id"] == self.file_id), 0)
+        self.app.push(MenuDialog(self.app, "Choose a file / version", items, selected=sel, width=820))
 
     def download(self, f: dict) -> None:
         task = Task(game=self.game, name=self.mod.get("name") or f["name"], mod_id=self.mod["mod_id"],
@@ -354,119 +416,122 @@ class ModDetailScreen(Screen):
         start_download(self.app, self.game, task)
 
     def on_drag(self, dx, dy) -> None:
-        if self._down_pos and self._down_pos[0] < 560:
-            self.file_scroll = max(0, self.file_scroll - dy / 66)
-        else:
+        if self._down_pos and self._down_pos[0] >= 560:
             self.desc_scroll = max(0.0, self.desc_scroll - dy)
 
     def draw(self, surf) -> None:
         surf.fill(gfx.BG)
         m = self.mod
-        self.draw_header(surf, m.get("name") or "Mod", f"{self.game.name} · mod #{m['mod_id']}"
-                         + (f" · autor: {m['author']}" if m.get("author") else ""),
+        self.draw_header(surf, m.get("name") or "Mod", f"{self.game.name}  |  mod #{m['mod_id']}"
+                         + (f"  |  by {m['author']}" if m.get("author") else ""),
                          f"v{m['version']}" if m.get("version") else "")
-        left = pygame.Rect(32, CONTENT_TOP + 20, 520, CONTENT_BOTTOM - CONTENT_TOP - 36)
-        img_r = pygame.Rect(left.x, left.y, left.w, int(left.w * 9 / 16))
+        left = pygame.Rect(32, CONTENT_TOP + 16, 500, CONTENT_BOTTOM - CONTENT_TOP - 28)
+        img_r = pygame.Rect(left.x, left.y, left.w, 236)
         src = m.get("picture") or m.get("thumbnail")
         img = self.app.images.get(src, img_r.size) if src else None
         if img:
-            surf.blit(gfx.rounded_image(img, 14), img_r.topleft)
+            gfx.blit(surf, gfx.rounded_image(img, 14), img_r.topleft)
         else:
-            gfx.rrect(surf, gfx.PANEL, img_r, 14)
+            gfx.card(surf, img_r, False, 14)
             if self.loading:
                 gfx.spinner(surf, img_r.center, self.t)
-        y = img_r.bottom + 12
-        if self.app.mods.find(self.game, m["mod_id"]):
-            inst = self.app.mods.find(self.game, m["mod_id"])[0]
-            gfx.text(surf, f"Zainstalowano: {inst.file_name or inst.name} "
-                           f"({'włączony' if inst.enabled else 'wyłączony'})", (left.x, y), 16, gfx.OK,
-                     max_w=left.w)
+        y = img_r.bottom + 8
+        found = self.app.mods.find(self.game, m["mod_id"])
+        if found:
+            inst = found[0]
+            gfx.text(surf, f"Installed: {inst.file_name or inst.name} ({'enabled' if inst.enabled else 'disabled'})",
+                     (left.x, y), 16, gfx.OK, max_w=left.w)
         else:
-            gfx.text(surf, f"{human_count(m.get('downloads', 0))} pobrań · "
-                           f"{human_count(m.get('endorsements', 0))} polubień", (left.x, y), 16, gfx.DIM)
-        y += 30
-        gfx.text(surf, "Pliki", (left.x, y), 20, bold=True)
-        y += 32
-        files_area = pygame.Rect(left.x, y, left.w, left.bottom - y)
-        files = self.visible_files
-        if self.files_loading:
-            gfx.spinner(surf, (files_area.centerx, files_area.y + 40), self.t)
-        elif not files:
-            gfx.text(surf, "Brak plików do pobrania." if not self.error else self.error, files_area.topleft, 16,
-                     gfx.DIM, max_w=left.w)
-        row_h = 60
-        per_page = max(1, files_area.h // (row_h + 6))
-        if self.file_sel < self.file_scroll:
-            self.file_scroll = self.file_sel
-        if self.file_sel >= self.file_scroll + per_page:
-            self.file_scroll = self.file_sel - per_page + 1
-        self.file_scroll = int(max(0, min(self.file_scroll, max(0, len(files) - per_page))))
-        for idx in range(self.file_scroll, min(len(files), self.file_scroll + per_page)):
-            f = files[idx]
-            r = pygame.Rect(files_area.x, files_area.y + (idx - self.file_scroll) * (row_h + 6), files_area.w, row_h)
-            focused = self.focus == "files" and idx == self.file_sel
-            gfx.rrect(surf, gfx.PANEL_HI if focused else gfx.PANEL, r, 10)
-            cat = {"MAIN": "GŁÓWNY", "OPTIONAL": "OPCJONALNY", "UPDATE": "AKTUALIZACJA",
-                   "MISCELLANEOUS": "INNE", "OLD_VERSION": "STARA WERSJA"}.get(f["category"], f["category"])
-            cat_col = gfx.ACCENT if f["category"] == "MAIN" else gfx.DIM
-            gfx.text(surf, f["name"], (r.x + 14, r.y + 8), 18, bold=True, max_w=r.w - 150)
-            gfx.text(surf, f"{cat} · v{f['version']} · {human_size(f['size'])}", (r.x + 14, r.y + 34), 14,
-                     cat_col, max_w=r.w - 28)
-            if focused:
-                gfx.focus_ring(surf, r, self.t, 10)
-                gfx.button_glyph(surf, "A", (r.right - 26, r.centery), 28)
-            self.add_hit(r, (lambda k=idx: self._tap_file(k)))
+            gfx.text(surf, f"{human_count(m.get('downloads', 0))} downloads  |  "
+                           f"{human_count(m.get('endorsements', 0))} endorsements", (left.x, y), 16, gfx.DIM)
+        y += 28
 
-        # description
-        right = pygame.Rect(left.right + 32, left.y, W - left.right - 64, left.h)
-        gfx.rrect(surf, gfx.PANEL, right, 14)
-        if self.focus == "desc":
-            gfx.focus_ring(surf, right, self.t, 14)
-        inner = right.inflate(-40, -36)
+        # --- big Download & Install button
+        f = self.chosen
+        dl = pygame.Rect(left.x, y, left.w, 68)
+        fl = self.focus == "dl"
+        gfx.rrect(surf, gfx.ACCENT_DIM if fl else gfx.ACCENT, dl, 14)
+        if fl:
+            gfx.focus_ring(surf, dl, self.t, 14)
+        gfx.text(surf, "Download & Install", (dl.centerx, dl.y + 24), 26, (255, 255, 255), bold=True, anchor="center")
+        sub = (f"{f['name']}  |  v{f['version']}" + (f"  |  {human_size(f['size'])}" if f.get("size") else "") if f
+               else ("Loading files..." if self.files_loading else "No files available"))
+        gfx.text(surf, sub, (dl.centerx, dl.y + 50), 14, (255, 220, 245), anchor="center", max_w=dl.w - 40)
+        self.add_hit(dl, lambda: (setattr(self, "focus", "dl"), self.download_chosen()))
+        y = dl.bottom + 12
+
+        # --- file / version selector
+        sel = pygame.Rect(left.x, y, left.w, 60)
+        gfx.card(surf, sel, self.focus == "sel", 12)
+        gfx.text(surf, "FILE / VERSION", (sel.x + 18, sel.y + 8), 12, gfx.FAINT, bold=True)
+        label = (f"{f['name']}  -  v{f['version']}" if f else "-")
+        gfx.text(surf, label, (sel.x + 18, sel.y + 28), 19, gfx.TEXT, bold=True, max_w=sel.w - 90)
+        n = len(self.visible_files)
+        if n > 1:
+            gfx.text(surf, f"{n} files", (sel.right - 56, sel.centery), 14, gfx.DIM, anchor="midright")
+        gfx.polygon(surf, gfx.ACCENT, [(sel.right - 40, sel.centery - 5), (sel.right - 22, sel.centery - 5),
+                                       (sel.right - 31, sel.centery + 6)])
+        self.add_hit(sel, lambda: (setattr(self, "focus", "sel"), self.pick_file()))
+        y = sel.bottom + 12
+
+        pg = pygame.Rect(left.x, y, left.w, gfx.BTN_H)
+        gfx.button(surf, pg, "Open mod page on Nexus Mods", self.t, focused=self.focus == "page", size=18)
+        self.add_hit(pg, lambda: (setattr(self, "focus", "page"), self.open_page()))
+        y = pg.bottom + 10
+        ob = pygame.Rect(left.x, y, left.w, gfx.BTN_H)
+        gfx.button(surf, ob, "Hide older versions" if self.show_old else "Show older versions", self.t, size=18)
+        self.add_hit(ob, self.toggle_old)
+
+        # --- description
+        right = pygame.Rect(left.right + 36, left.y, W - left.right - 36 - 32 - 14, left.h)
+        gfx.card(surf, right, self.focus == "desc", 14)
+        gfx.section_title(surf, "Description", (right.x + 22, right.y + 16), 22)
+        inner = pygame.Rect(right.x + 22, right.y + 58, right.w - 44, right.h - 74)
         if self.desc_lines is None and not self.loading:
             body = strip_markup(m.get("description") or "") or m.get("summary") or ""
             summary = m.get("summary") or ""
             text_all = (summary + "\n\n" + body) if summary and not body.startswith(summary[:40]) else body
-            self.desc_lines = gfx.wrap(text_all or "Brak opisu.", 18, inner.w)
+            self.desc_lines = gfx.wrap(text_all or "No description.", 18, inner.w)
         if self.loading:
             gfx.spinner(surf, right.center, self.t)
         elif self.error and not self.desc_lines:
-            gfx.text(surf, self.error, inner.topleft, 17, gfx.ERR, max_w=inner.w)
+            for i, ln in enumerate(gfx.wrap(self.error, 17, inner.w, max_lines=6)):
+                gfx.text(surf, ln, (inner.x, inner.y + i * 24), 17, gfx.ERR)
         else:
             lh = 26
             total = len(self.desc_lines) * lh
             self.desc_scroll = max(0.0, min(self.desc_scroll, max(0, total - inner.h)))
-            clip = surf.get_clip()
-            surf.set_clip(inner)
+            clip = gfx.get_clip(surf)
+            gfx.set_clip(surf, inner)
             first = int(self.desc_scroll // lh)
             for i in range(first, min(len(self.desc_lines), first + inner.h // lh + 2)):
-                gfx.text(surf, self.desc_lines[i], (inner.x, inner.y + i * lh - int(self.desc_scroll)), 18,
-                         gfx.TEXT if i else gfx.TEXT)
-            surf.set_clip(clip)
-            if total > inner.h:
-                bar_h = max(30, inner.h * inner.h // total)
-                by = inner.y + (inner.h - bar_h) * self.desc_scroll / max(1, total - inner.h)
-                gfx.rrect(surf, gfx.LINE, (right.right - 12, int(by), 5, bar_h), 3)
+                gfx.text(surf, self.desc_lines[i], (inner.x, inner.y + i * lh - int(self.desc_scroll)), 18)
+            gfx.set_clip(surf, clip)
+            gfx.scrollbar(surf, right, self.desc_scroll, total, inner.h, gap=6)
         self.add_hit(right, lambda: setattr(self, "focus", "desc"))
-
-    def _tap_file(self, k: int) -> None:
-        if self.focus == "files" and self.file_sel == k:
-            self.download(self.visible_files[k])
-        self.focus = "files"
-        self.file_sel = k
 
 
 # ======================================================================== downloads
 class DownloadsScreen(Screen):
+    ROW_H = 92
+
     def __init__(self, app):
         super().__init__(app)
         self.sel = 0
+        self.scroll = 0.0
 
     def hints(self):
-        return [("X", "Anuluj zadanie"), ("Y", "Wyczyść zakończone"), ("B", "Wstecz")]
+        return [("X", "Cancel task"), ("Y", "Clear finished"), ("B", "Back")]
+
+    def tasks(self):
+        return list(reversed(self.app.downloads.tasks))
+
+    def clear(self) -> None:
+        self.app.downloads.clear_finished()
+        self.sel = 0
 
     def handle_action(self, a):
-        tasks = list(reversed(self.app.downloads.tasks))
+        tasks = self.tasks()
         if a == inp.B:
             self.close()
         elif a == inp.UP:
@@ -476,41 +541,57 @@ class DownloadsScreen(Screen):
         elif a == inp.X and tasks:
             tasks[self.sel].cancel.set()
         elif a == inp.Y:
-            self.app.downloads.clear_finished()
-            self.sel = 0
+            self.clear()
         elif a == inp.A and tasks and tasks[self.sel].state == "error":
-            message(self.app, "Szczegóły błędu", tasks[self.sel].error)
+            message(self.app, "Error details", tasks[self.sel].error)
+
+    def on_drag(self, dx, dy):
+        self.scroll -= dy
 
     def draw(self, surf):
         surf.fill(gfx.BG)
-        self.draw_header(surf, "Pobieranie i instalacja", "Kolejka zadań")
-        tasks = list(reversed(self.app.downloads.tasks))
-        area = pygame.Rect(32, CONTENT_TOP + 24, W - 64, CONTENT_BOTTOM - CONTENT_TOP - 40)
+        self.draw_header(surf, "Downloads & installs", "Task queue")
+        cb = pygame.Rect(W - 28 - 200, (HEADER_H - gfx.BTN_H) // 2, 200, gfx.BTN_H)
+        _small_button(self, surf, cb, "Clear finished", self.clear)
+        tasks = self.tasks()
+        area = pygame.Rect(32, CONTENT_TOP + 20, W - 78, CONTENT_BOTTOM - CONTENT_TOP - 36)
         if not tasks:
-            gfx.text(surf, "Brak zadań.", area.center, 22, gfx.DIM, anchor="center")
+            gfx.text(surf, "No tasks yet.", (area.centerx, area.centery - 10), 24, gfx.TEXT, anchor="center")
+            gfx.text(surf, "Downloads and installs from the mod browser show up here.",
+                     (area.centerx, area.centery + 24), 17, gfx.DIM, anchor="center")
             return
+        pitch = self.ROW_H + 10
         self.sel = min(self.sel, len(tasks) - 1)
-        row_h = 88
-        start = max(0, self.sel - (area.h // (row_h + 10)) + 1)
-        for i, task in enumerate(tasks[start:], start):
-            r = pygame.Rect(area.x, area.y + (i - start) * (row_h + 10), area.w, row_h)
-            if r.bottom > area.bottom:
-                break
-            gfx.rrect(surf, gfx.PANEL_HI if i == self.sel else gfx.PANEL, r, 12)
-            if i == self.sel:
-                gfx.focus_ring(surf, r, self.t)
-            gfx.text(surf, task.name, (r.x + 20, r.y + 12), 20, bold=True, max_w=r.w - 300)
-            col = {"done": gfx.OK, "error": gfx.ERR, "cancelled": gfx.DIM, "choose": gfx.WARN}.get(task.state, gfx.ACCENT)
+        top = self.sel * pitch
+        if getattr(self, "_seen", None) != self.sel:
+            self._seen = self.sel
+            if top < self.scroll:
+                self.scroll = top
+            elif top + self.ROW_H > self.scroll + area.h:
+                self.scroll = top + self.ROW_H - area.h
+        self.scroll = max(0.0, min(self.scroll, max(0, len(tasks) * pitch - 10 - area.h)))
+        clip = gfx.get_clip(surf)
+        gfx.set_clip(surf, area.inflate(10, 10))
+        for i, task in enumerate(tasks):
+            r = pygame.Rect(area.x, area.y + i * pitch - int(self.scroll), area.w, self.ROW_H)
+            if r.bottom < area.y - 10 or r.top > area.bottom + 10:
+                continue
+            gfx.card(surf, r, i == self.sel, 12)
+            col = {"done": gfx.OK, "error": gfx.ERR, "cancelled": gfx.DIM,
+                   "choose": gfx.WARN}.get(task.state, gfx.ACCENT)
+            right_w = 130 if task.active else 0
+            gfx.text(surf, task.name, (r.x + 20, r.y + 12), 20, bold=True, max_w=r.w - 340 - right_w)
             st = task.status
             if task.state == "downloading" and task.total_bytes:
-                st += f" {human_size(task.done_bytes)} / {human_size(task.total_bytes)}"
-            gfx.text(surf, st, (r.right - 20, r.y + 14), 17, col, anchor="topright")
-            sub = f"{task.game.name}" + (f" · {task.file_name}" if task.file_name else "")
+                st += f"  {human_size(task.done_bytes)} / {human_size(task.total_bytes)}"
+            gfx.text(surf, st, (r.right - 20 - right_w, r.y + 14), 17, col, anchor="topright", max_w=320)
+            sub = f"{task.game.name}" + (f"  |  {task.file_name}" if task.file_name else "")
             if task.error:
                 sub = task.error
-            gfx.text(surf, sub, (r.x + 20, r.y + 40), 15, gfx.ERR if task.error else gfx.DIM, max_w=r.w - 40)
+            gfx.text(surf, sub, (r.x + 20, r.y + 42), 15, gfx.ERR if task.error else gfx.DIM,
+                     max_w=r.w - 40 - right_w)
             if task.active:
-                bar = (r.x + 20, r.bottom - 18, r.w - 40, 8)
+                bar = (r.x + 20, r.bottom - 20, r.w - 40 - right_w, 8)
                 if task.state == "downloading" and task.total_bytes:
                     gfx.progress_bar(surf, bar, task.progress, col)
                 else:  # indeterminate
@@ -518,70 +599,255 @@ class DownloadsScreen(Screen):
                     seg = pygame.Rect(0, 0, 120, 8)
                     seg.topleft = (bar[0] + int((bar[2] - 120) * ((self.t * 0.6) % 1)), bar[1])
                     gfx.rrect(surf, col, seg, 4)
-            self.add_hit(r, (lambda k=i: setattr(self, "sel", k)))
+                xb = pygame.Rect(r.right - 16 - 110, r.y + 20, 110, gfx.BTN_H)
+                gfx.button(surf, xb, "Cancel", self.t, size=17)
+                self.add_hit(xb, (lambda tk=task: tk.cancel.set()))
+            self.add_hit(r, (lambda k=i: self._tap(k)))
+        gfx.set_clip(surf, clip)
+        gfx.scrollbar(surf, area, self.scroll, len(tasks) * pitch - 10, area.h, gap=8)
+
+    def _tap(self, k):
+        self.sel = k
+        t = self.tasks()[k]
+        if t.state == "error":
+            message(self.app, "Error details", t.error)
 
 
 # ========================================================================= settings
+BANDWIDTH_LABELS = {0: "Unlimited"}
+
+
+def _fmt_bandwidth(kb: int) -> str:
+    if kb == 0:
+        return "Unlimited"
+    return f"{kb // 1024} MB/s" if kb >= 1024 else f"{kb} KB/s"
+
+
+SPEED_LABELS = {0.75: "Slow", 1.0: "Normal", 1.5: "Fast", 2.0: "Very fast"}
+
+
 class SettingsScreen(Screen):
+    """Two-column settings: categories on the left, options with descriptions on the right."""
+    CTRL_W = 330
+
     def __init__(self, app):
         super().__init__(app)
-        self.sel = 0
-        self.top = 0.0
+        self.col = 0            # 0 = categories, 1 = options
+        self.cat = 0
+        self.opt = 0
+        self.scroll = 0.0
         self.checking = False
+        self._ctl: list = []
+        self._geom: list = []
+        self._sl = None
+        self._ensure = False
+        self.panel = pygame.Rect(0, 0, 1, 1)
 
-    def rows(self):
+    # ---------------------------------------------------------------- model
+    def categories(self):
         s = self.app.settings
         key = s.api_key
-        masked = ("•" * 8 + key[-4:]) if key else "nie ustawiono"
-        acct = "nie sprawdzono"
-        if s.nexus_user:
-            acct = f"{s.nexus_user} · {'Premium' if s.nexus_premium else 'konto darmowe'}"
-        adult = {"hide": "ukrywaj", "show": "pokazuj",
-                 "profile": "zgodnie z profilem Nexus (" + {True: "włączone", False: "wyłączone",
-                                                           None: "nieznane – sprawdź konto"}[s.nexus_adult] + ")"}
-        bw = f"{s.bandwidth_kb // 1024} MB/s" if s.bandwidth_kb >= 1024 else \
-            (f"{s.bandwidth_kb} KB/s" if s.bandwidth_kb else "bez limitu")
+        masked = ("*" * 8 + key[-4:]) if key else "not set"
+        if self.checking:
+            acct, acol = "Checking...", gfx.DIM
+        elif s.nexus_user:
+            acct, acol = f"{s.nexus_user}  -  {'Premium' if s.nexus_premium else 'Free'}", \
+                (gfx.OK if s.nexus_premium else gfx.WARN)
+        else:
+            acct, acol = "Not verified", gfx.DIM
+        adult_state = {True: "on", False: "off", None: "unknown - verify your key"}[s.nexus_adult]
+        adult_desc = ("Hide: never show 18+ mods.  Follow Nexus profile: use the Adult Content setting of your "
+                      f"Nexus account (currently {adult_state}).  Show: always show 18+ mods.")
         return [
-            ("Konto Nexus Mods", "sprawdzanie…" if self.checking else acct, self.validate),
-            ("Klucz API Nexus Mods", masked, self.edit_key),
-            ("Wczytaj klucz z pliku", "~/nexus_apikey.txt lub ~/Downloads/*apikey*.txt", self.load_key_file),
-            ("Gdzie znaleźć klucz?", "nexusmods.com → Settings → API Keys", self.open_key_page),
-            ("Treści dla dorosłych (NSFW)", adult[s.adult_mode], self.cycle_adult),
-            ("Pobieranie równoległe", str(s.parallel_downloads), self.cycle_parallel),
-            ("Download-ahead / Unpack-ahead", "tak – rozpakowuj w tle podczas kolejnych pobrań" if s.unpack_ahead
-             else "nie – po kolei", self.toggle_unpack),
-            ("Język modów (filtr przeglądania)", s.mod_language or "dowolny", self.cycle_language),
-            ("Limit przepustowości", bw, self.cycle_bandwidth),
-            ("Disk Safety – min. wolne miejsce", f"{s.min_free_gb} GB" if s.min_free_gb else "wyłączone",
-             self.cycle_disk),
-            ("Zachowuj pobrane archiwa", "tak" if s.keep_archives else "nie (usuwaj po instalacji)",
-             self.toggle_keep),
-            ("Wykryte biblioteki Steam", f"{len(steam.library_steamapps(s.extra_library_paths))} – pokaż",
-             self.show_libraries),
-            ("Dodatkowa biblioteka Steam", ", ".join(s.extra_library_paths) or "brak", self.add_library),
-            ("Dodaj DeckNxMods do Steam", "skrót Non-Steam Game + grafiki", self.add_to_steam),
-            ("Sprawdź aktualizacje DeckNxMods", f"obecna wersja {__version__}", self.check_app_update),
-            ("Token GitHub (repozytorium prywatne)", "ustawiony" if s.github_token else "brak (opcjonalnie)",
-             self.edit_token),
-            ("Zgłoś problem", "raport diagnostyczny i logi", self.report),
-            ("O programie", f"{APP_NAME} {__version__}", self.about),
+            ("Account & API", [
+                dict(kind="info", label="Nexus Mods account", value=acct, color=acol, button="Verify",
+                     fn=self.validate,
+                     desc="Shows your account type. Premium accounts can download directly in the app; "
+                          "Free accounts install files they downloaded in a browser (Downloaded tab)."),
+                dict(kind="button", label="API key", value=masked, button="Edit", fn=self.edit_key,
+                     desc="Your personal Nexus Mods API key. It is stored only on this device."),
+                dict(kind="button", label="Paste API key from clipboard", button="Paste", fn=self.paste_key,
+                     desc="Copy the key in a browser first, then paste it here instead of typing it."),
+                dict(kind="button", label="Load key from a file", button="Load", fn=self.load_key_file,
+                     desc="Reads ~/nexus_apikey.txt or a *apikey*.txt file from ~/Downloads."),
+                dict(kind="button", label="Where do I find my key?", button="Open", fn=self.open_key_page,
+                     desc="nexusmods.com > Settings > API Keys > Personal API Key."),
+                dict(kind="cycle", label="Adult content filter (NSFW)", values=list(config.ADULT_MODES),
+                     get=lambda: s.adult_mode, set=self.set_adult, desc=adult_desc,
+                     fmt=lambda v: {"hide": "Hide", "profile": "Follow Nexus profile", "show": "Show"}[v]),
+            ]),
+            ("Downloads & Storage", [
+                dict(kind="slider", label="Parallel downloads", values=[1, 2, 3, 4],
+                     get=lambda: s.parallel_downloads, set=lambda v: self.put("parallel_downloads", v),
+                     fmt=str, desc="How many files are downloaded at the same time."),
+                dict(kind="slider", label="Download-ahead buffer", values=list(config.DOWNLOAD_AHEAD_STEPS),
+                     get=lambda: s.download_ahead, set=lambda v: self.put("download_ahead", v),
+                     fmt=lambda v: f"{v} file{'s' if v != 1 else ''}",
+                     desc="How many finished downloads may wait to be unpacked before new downloads start."),
+                dict(kind="toggle", label="Unpack ahead", get=lambda: s.unpack_ahead,
+                     set=lambda v: self.put("unpack_ahead", v),
+                     desc="Unpack and install in the background while the next file is still downloading."),
+                dict(kind="slider", label="Bandwidth limit", values=list(config.BANDWIDTH_STEPS_KB),
+                     get=lambda: s.bandwidth_kb, set=lambda v: self.put("bandwidth_kb", v), fmt=_fmt_bandwidth,
+                     desc="Caps the total download speed so the connection stays usable for other things."),
+                dict(kind="slider", label="Disk Safety", values=list(config.DISK_SAFETY_STEPS_GB),
+                     get=lambda: s.min_free_gb, set=lambda v: self.put("min_free_gb", v),
+                     fmt=lambda v: "Off" if v == 0 else f"{v} GB free",
+                     desc="Blocks a download or install if less than this much free space would be left."),
+                dict(kind="toggle", label="Keep downloaded archives", get=lambda: s.keep_archives,
+                     set=lambda v: self.put("keep_archives", v),
+                     desc="Keep the .zip/.7z/.rar files after installing (lets you reinstall without downloading)."),
+            ]),
+            ("Content & Display", [
+                dict(kind="cycle", label="Mod language", values=list(config.LANGUAGES),
+                     get=lambda: s.mod_language, set=lambda v: self.put("mod_language", v),
+                     fmt=lambda v: v or "Any",
+                     desc="Browse only lists mods that are available in this language."),
+                dict(kind="slider", label="Touch scroll speed", values=list(config.TOUCH_SPEEDS),
+                     get=lambda: s.touch_speed, set=lambda v: self.put("touch_speed", v),
+                     fmt=lambda v: SPEED_LABELS.get(v, str(v)),
+                     desc="How far lists move when you drag with a finger."),
+                dict(kind="toggle", label="Controller hints", get=lambda: s.show_hints,
+                     set=lambda v: self.put("show_hints", v),
+                     desc="Show the button hints (A / B / X / Y) in the bar at the bottom of each screen."),
+            ]),
+            ("Diagnostics", [
+                dict(kind="button", label="Report a problem", button="Open", fn=self.report,
+                     desc="Review the diagnostic report and export anonymized logs to ~/Downloads."),
+                dict(kind="button", label="Steam libraries", value=str(len(self.app.library_paths())),
+                     button="Show", fn=self.show_libraries,
+                     desc="Steam library folders found on this device, including the SD card."),
+                dict(kind="button", label="Extra Steam library path",
+                     value=", ".join(s.extra_library_paths) or "none", button="Edit", fn=self.add_library,
+                     desc="Add a library that is not detected automatically."),
+                dict(kind="button", label="Add DeckNxMods to Steam", button="Add", fn=self.add_to_steam,
+                     desc="Creates a Non-Steam Game shortcut with artwork (best done with Steam closed)."),
+                dict(kind="info", label="Version", value=f"{APP_NAME} {__version__}", button="About",
+                     fn=self.about, desc="Data folder: " + config.DATA_DIR),
+            ]),
         ]
 
+    def options(self):
+        cats = self.categories()
+        self.cat = max(0, min(self.cat, len(cats) - 1))
+        return cats[self.cat][1]
+
+    def put(self, name: str, value) -> None:
+        setattr(self.app.settings, name, value)
+        self.app.settings.save()
+
+    def set_adult(self, v: str) -> None:
+        st = self.app.settings
+        st.adult_mode = v
+        st.save()
+        if v == "profile" and st.api_key:
+            self.fetch_preferences()
+
+    # ---------------------------------------------------------------- input
     def hints(self):
-        return [("A", "Zmień"), ("B", "Wstecz")]
+        return [("A", "Change"), ("B", "Back")]
 
-    def handle_action(self, a):
-        rows = self.rows()
+    def go_back(self) -> None:
+        self.close()
+
+    def _cur_idx(self, o):
+        vals = o["values"]
+        cur = o["get"]()
+        return vals.index(cur) if cur in vals else 0
+
+    def adjust(self, o, d: int) -> bool:
+        if o["kind"] not in ("slider", "cycle"):
+            return False
+        vals = o["values"]
+        i = self._cur_idx(o)
+        j = max(0, min(len(vals) - 1, i + d)) if o["kind"] == "slider" else (i + d) % len(vals)
+        if j != i:
+            o["set"](vals[j])
+        return True
+
+    def activate(self, o) -> None:
+        k = o["kind"]
+        if k == "toggle":
+            o["set"](not o["get"]())
+        elif k == "cycle":
+            self.adjust(o, 1)
+        elif k in ("button", "info") and o.get("fn"):
+            o["fn"]()
+
+    def handle_action(self, a: str) -> None:
+        cats = self.categories()
+        if self.col == 0:
+            if a == inp.UP:
+                self.cat = (self.cat - 1) % len(cats)
+                self.opt, self.scroll = 0, 0.0
+            elif a == inp.DOWN:
+                self.cat = (self.cat + 1) % len(cats)
+                self.opt, self.scroll = 0, 0.0
+            elif a in (inp.RIGHT, inp.A):
+                self.col = 1
+                self._ensure = True
+            elif a == inp.B:
+                self.close()
+            return
+        opts = cats[self.cat][1]
+        self.opt = max(0, min(self.opt, len(opts) - 1))
         if a == inp.UP:
-            self.sel = (self.sel - 1) % len(rows)
+            self.opt = max(0, self.opt - 1)
+            self._ensure = True
         elif a == inp.DOWN:
-            self.sel = (self.sel + 1) % len(rows)
+            self.opt = min(len(opts) - 1, self.opt + 1)
+            self._ensure = True
+        elif a in (inp.LEFT, inp.RIGHT):
+            if not self.adjust(opts[self.opt], -1 if a == inp.LEFT else 1) and a == inp.LEFT:
+                self.col = 0
+        elif a in (inp.LB, inp.RB):
+            self.cat = (self.cat + (-1 if a == inp.LB else 1)) % len(cats)
+            self.opt, self.scroll = 0, 0.0
         elif a == inp.A:
-            rows[self.sel][2]()
+            self.activate(opts[self.opt])
         elif a == inp.B:
-            self.close()
+            self.col = 0
 
-    # actions
+    # ------------------------------------------------------- pointer / sliders
+    def _slide(self, pos) -> None:
+        o, rect = self._sl
+        if not self.panel.collidepoint((pos[0], min(max(pos[1], self.panel.y), self.panel.bottom - 1))):
+            return
+        vals = o["values"]
+        track_x, track_w = rect.x + 14, rect.w - 28
+        i = int(round((pos[0] - track_x) / max(1, track_w) * (len(vals) - 1)))
+        i = max(0, min(len(vals) - 1, i))
+        if vals[i] != o["get"]():
+            o["set"](vals[i])
+
+    def pointer_down(self, pos) -> None:
+        self._sl = None
+        if self.panel.collidepoint(pos):
+            for rect, o, kind in self._ctl:
+                if kind == "slider" and rect.collidepoint(pos):
+                    self._sl = (o, rect)
+                    self.col = 1
+                    self._slide(pos)
+                    return
+        super().pointer_down(pos)
+
+    def pointer_move(self, pos) -> None:
+        if self._sl:
+            self._slide(pos)
+            return
+        super().pointer_move(pos)
+
+    def pointer_up(self, pos) -> None:
+        if self._sl:
+            self._sl = None
+            return
+        super().pointer_up(pos)
+
+    def on_drag(self, dx, dy):
+        if self._down_pos and self._down_pos[0] > 330:
+            self.scroll -= dy
+
+    # --------------------------------------------------------------- actions
     def edit_key(self):
         def done(v):
             v = v.strip()
@@ -589,14 +855,23 @@ class SettingsScreen(Screen):
             if v:
                 self.validate()
 
-        self.app.push(KeyboardDialog(self.app, "Klucz API Nexus Mods", self.app.settings.api_key, done,
-                                     secret=True, placeholder="wklej lub wpisz klucz",
-                                     help_text="Wskazówka: Steam + X otwiera klawiaturę Steam; "
-                                               "„Wklej” pobiera tekst ze schowka."))
+        self.app.push(KeyboardDialog(self.app, "Nexus Mods API key", self.app.settings.api_key, done,
+                                     secret=True, placeholder="paste or type your key",
+                                     help_text="Tip: use the Paste key, or Steam + X to open Steam's keyboard."))
+
+    def paste_key(self):
+        key = read_clipboard().strip().split()
+        key = key[0] if key else ""
+        if len(key) < 20:
+            self.app.toast("The clipboard does not contain an API key", "warn", 5)
+            return
+        self.app.set_api_key(key)
+        self.app.toast("API key pasted", "ok")
+        self.validate()
 
     def load_key_file(self):
         cands = [os.path.expanduser("~/nexus_apikey.txt"), os.path.expanduser("~/apikey.txt")]
-        for d in ("~/Downloads", "~/Pobrane", "~/Desktop", "~"):
+        for d in ("~/Downloads", "~/Desktop", "~"):
             cands += glob.glob(os.path.join(os.path.expanduser(d), "*apikey*.txt"))
             cands += glob.glob(os.path.join(os.path.expanduser(d), "*api_key*.txt"))
         for c in cands:
@@ -607,15 +882,15 @@ class SettingsScreen(Screen):
                 continue
             if len(key) > 20:
                 self.app.set_api_key(key)
-                self.app.toast(f"Wczytano klucz z {c}", "ok")
+                self.app.toast(f"Key loaded from {c}", "ok")
                 self.validate()
                 return
-        message(self.app, "Nie znaleziono pliku",
-                "Zapisz klucz API w pliku ~/nexus_apikey.txt (np. w trybie pulpitu) i spróbuj ponownie.")
+        message(self.app, "No key file found",
+                "Save your API key to ~/nexus_apikey.txt (for example in Desktop Mode) and try again.")
 
     def validate(self):
         if not self.app.settings.api_key:
-            message(self.app, "Brak klucza", "Najpierw wpisz klucz API.")
+            message(self.app, "No API key", "Enter or paste your API key first.")
             return
         self.checking = True
 
@@ -627,20 +902,20 @@ class SettingsScreen(Screen):
             s.save()
             log.register_secret(s.api_key)
             log.info("Nexus account validated: %s premium=%s", s.nexus_user, s.nexus_premium)
-            self.app.toast(f"Klucz poprawny: {s.nexus_user}" + (" (Premium)" if s.nexus_premium else " (Free)"), "ok")
+            self.app.toast(f"Key accepted: {s.nexus_user}" + (" (Premium)" if s.nexus_premium else " (Free)"), "ok")
             self.fetch_preferences()
 
         def err(e):
             self.checking = False
             self.app.settings.nexus_user = ""
             self.app.settings.save()
-            message(self.app, "Błąd klucza API", str(e))
+            message(self.app, "API key problem", str(e))
 
         run_async(self.app, self.app.client.validate, ok, err)
 
     def open_key_page(self):
-        message(self.app, "Klucz API", "Zaloguj się na nexusmods.com, otwórz Ustawienia konta → zakładka "
-                                       "„API Keys” i skopiuj „Personal API Key” na dole strony.",
+        message(self.app, "API key", "Sign in at nexusmods.com, open Account Settings > API Keys and copy the "
+                                     "\"Personal API Key\" at the bottom of the page.",
                 then=lambda: self.app.open_url("https://next.nexusmods.com/settings/api-keys"))
 
     def fetch_preferences(self):
@@ -651,77 +926,13 @@ class SettingsScreen(Screen):
 
         run_async(self.app, self.app.client.preferences, ok, lambda e: log.warning("preferences: %s", e))
 
-    @staticmethod
-    def _next(options, cur):
-        return options[(options.index(cur) + 1) % len(options)] if cur in options else options[0]
-
-    def cycle_adult(self):
-        st = self.app.settings
-        st.adult_mode = self._next(config.ADULT_MODES, st.adult_mode)
-        st.save()
-        if st.adult_mode == "profile" and st.api_key:
-            self.fetch_preferences()
-
-    def cycle_parallel(self):
-        st = self.app.settings
-        st.parallel_downloads = st.parallel_downloads % 4 + 1
-        st.save()
-
-    def toggle_unpack(self):
-        st = self.app.settings
-        st.unpack_ahead = not st.unpack_ahead
-        st.save()
-
-    def cycle_language(self):
-        st = self.app.settings
-        st.mod_language = self._next(config.LANGUAGES, st.mod_language)
-        st.save()
-
-    def cycle_bandwidth(self):
-        st = self.app.settings
-        st.bandwidth_kb = self._next(config.BANDWIDTH_STEPS_KB, st.bandwidth_kb)
-        st.save()
-
-    def cycle_disk(self):
-        st = self.app.settings
-        st.min_free_gb = self._next(config.DISK_SAFETY_STEPS_GB, st.min_free_gb)
-        st.save()
-
-    def edit_token(self):
-        def done(v):
-            self.app.settings.github_token = v.strip()
-            log.register_secret(v.strip())
-            self.app.settings.save()
-
-        self.app.push(KeyboardDialog(self.app, "Token GitHub", self.app.settings.github_token, done, secret=True,
-                                     placeholder="ghp_… (tylko do sprawdzania wydań prywatnego repo)",
-                                     help_text="Token tylko do odczytu wydań. Zapisywany lokalnie (chmod 600)."))
-
-    def check_app_update(self):
-        st = self.app.settings
-
-        def ok(info):
-            if info["newer"]:
-                message(self.app, f"Dostępna wersja {info['latest']}",
-                        (info["notes"] or "Nowe wydanie DeckNxMods.") + "\n\nPobierz ją w zakładce Aktualizacje "
-                        "dowolnej gry (kafelek DeckNxMods).")
-            else:
-                message(self.app, "Masz najnowszą wersję", f"DeckNxMods {__version__} jest aktualny.")
-
-        run_async(self.app, lambda: updates.check_app_update(st.update_repo, st.github_token), ok,
-                  lambda e: message(self.app, "Nie udało się sprawdzić", str(e)))
-
     def report(self):
         from .extra import ReportScreen
         self.app.push(ReportScreen(self.app))
 
-    def toggle_keep(self):
-        self.app.settings.keep_archives = not self.app.settings.keep_archives
-        self.app.settings.save()
-
     def show_libraries(self):
-        libs = steam.library_steamapps(self.app.settings.extra_library_paths)
-        message(self.app, "Biblioteki Steam", "\n".join(libs) or "Nie znaleziono bibliotek Steam.")
+        libs = self.app.library_paths()
+        message(self.app, "Steam libraries", "\n".join(libs) or "No Steam libraries found.")
 
     def add_library(self):
         def done(v):
@@ -729,7 +940,7 @@ class SettingsScreen(Screen):
             s = self.app.settings
             s.extra_library_paths = [v] if v else []
             s.save()
-        self.app.push(KeyboardDialog(self.app, "Ścieżka dodatkowej biblioteki Steam",
+        self.app.push(KeyboardDialog(self.app, "Extra Steam library path",
                                      ", ".join(self.app.settings.extra_library_paths), done,
                                      placeholder="/run/media/deck/SD/SteamLibrary"))
 
@@ -737,78 +948,172 @@ class SettingsScreen(Screen):
         from .. import art, steam_shortcuts
         import sys
         if not getattr(sys, "frozen", False):
-            message(self.app, "Niedostępne", "Dodawanie do Steam działa w zbudowanej wersji (paczka SteamOS).")
+            message(self.app, "Not available", "Adding to Steam works in the packaged SteamOS build.")
             return
 
         def go():
             art_dir = os.path.join(config.DATA_DIR, "art")
             art.export_art(art_dir)
-            files = steam_shortcuts.add_shortcut(os.path.abspath(sys.executable), art_dir)
+            files = steam_shortcuts.add_shortcut(os.path.abspath(sys.executable), art_dir,
+                                                 launch_options=steam_shortcuts.DEFAULT_LAUNCH_OPTIONS)
             if files:
-                message(self.app, "Dodano do Steam",
-                        "Skrót zapisany. Uruchom ponownie Steam, aby go zobaczyć. Uwaga: jeśli Steam "
-                        "działa w tle, może nadpisać zmianę – najpewniej użyć skryptu install.sh.")
+                message(self.app, "Added to Steam",
+                        "Shortcut saved. Restart Steam to see it. If Steam was running it may overwrite the "
+                        "change - the install.sh script is the most reliable way.")
             else:
-                message(self.app, "Nie znaleziono Steam", "Brak katalogu userdata Steam.")
+                message(self.app, "Steam not found", "The Steam userdata folder was not found.")
 
-        confirm(self.app, "Dodać do Steam?", "Zapisze skrót DeckNxMods w shortcuts.vdf.", go, yes="Dodaj")
+        confirm(self.app, "Add to Steam?", "This writes a DeckNxMods shortcut to shortcuts.vdf.", go, yes="Add")
 
     def about(self):
         message(self.app, f"{APP_NAME} {__version__}",
-                "Menedżer modów Nexus Mods dla Steam Decka.\n\nSterowanie: krzyżak/analog – nawigacja, "
-                "A – wybierz, B – wstecz, X/Y – akcje i filtry, LB/RB – zakładki, MENU – opcje, "
-                "VIEW – kolejka pobierania. Ekran dotykowy: stuknij aby wybrać, przeciągnij aby przewinąć.\n\n"
-                f"Dane: {config.DATA_DIR}\nKonfiguracja: {config.CONFIG_DIR}")
+                "Nexus Mods manager for Steam Deck.\n\nControls: D-pad / stick to move, A select, B back, "
+                "X / Y actions, LB / RB tabs, MENU options, VIEW launch game. Every screen also works with "
+                "touch: tap to select, drag to scroll.\n\n"
+                f"Data: {config.DATA_DIR}\nConfig: {config.CONFIG_DIR}")
 
-    def on_drag(self, dx, dy):
-        self.top -= dy / 64
-
+    # ----------------------------------------------------------------- draw
     def draw(self, surf):
         surf.fill(gfx.BG)
-        self.draw_header(surf, "Ustawienia", "Klucz API, filtry treści, integracja ze Steam")
-        rows = self.rows()
-        area = pygame.Rect(120, CONTENT_TOP + 24, W - 240, CONTENT_BOTTOM - CONTENT_TOP - 40)
-        row_h = 56
-        per = max(1, area.h // (row_h + 8))
-        if getattr(self, "_seen_sel", None) != self.sel:          # keep focus visible only when it moved
-            self._seen_sel = self.sel
-            if self.sel < self.top:
-                self.top = float(self.sel)
-            elif self.sel >= self.top + per:
-                self.top = float(self.sel - per + 1)
-        self.top = max(0.0, min(self.top, float(max(0, len(rows) - per))))
-        start = int(round(self.top))
-        for i, (label, value, _fn) in enumerate(rows[start:], start):
-            r = pygame.Rect(area.x, area.y + (i - start) * (row_h + 8), area.w, row_h)
-            if r.bottom > area.bottom:
-                break
-            focused = i == self.sel
-            gfx.rrect(surf, gfx.PANEL_HI if focused else gfx.PANEL, r, 12)
-            if focused:
-                gfx.focus_ring(surf, r, self.t)
-            gfx.text(surf, label, (r.x + 22, r.centery), 20, bold=True, anchor="midleft")
-            gfx.text(surf, value, (r.right - 22, r.centery), 17, gfx.DIM, anchor="midright", max_w=r.w // 2)
-            self.add_hit(r, (lambda k=i: self._tap(k)))
+        self.draw_header(surf, "Settings", "Account, downloads, display and diagnostics")
+        cats = self.categories()
+        top = CONTENT_TOP + 16
+        left = pygame.Rect(32, top, 290, CONTENT_BOTTOM - top - 12)
+        y = left.y
+        for i, (name, opts) in enumerate(cats):
+            r = pygame.Rect(left.x, y, left.w, 64)
+            sel = i == self.cat
+            focused = sel and self.col == 0
+            if sel and not focused:
+                gfx.rrect(surf, gfx.ACCENT_SOFT, r, 12)
+            else:
+                gfx.card(surf, r, focused, 12)
+            if sel:
+                gfx.rrect(surf, gfx.ACCENT, (r.x + 10, r.y + 14, 5, r.h - 28), 2)
+            gfx.text(surf, name, (r.x + 30, r.centery), 20, gfx.TEXT, bold=sel, anchor="midleft", max_w=r.w - 50)
+            self.add_hit(r, (lambda k=i: self._tap_cat(k)))
+            y += 74
 
-    def _tap(self, k):
-        self.sel = k
-        self.rows()[k][2]()
+        panel = pygame.Rect(346, top, W - 346 - 32 - 14, CONTENT_BOTTOM - top - 12)
+        self.panel = panel
+        gfx.card(surf, panel, False, 14)
+        gfx.section_title(surf, cats[self.cat][0], (panel.x + 24, panel.y + 18), 24)
+        area = pygame.Rect(panel.x + 14, panel.y + 66, panel.w - 28, panel.h - 78)
+        opts = cats[self.cat][1]
+        self._ctl = []
+        # row geometry
+        text_w = area.w - 48 - self.CTRL_W
+        rows = []
+        yy = 0
+        for o in opts:
+            lines = gfx.wrap(o.get("desc", ""), 15, text_w if o["kind"] != "info" or True else area.w)
+            h = max(78, 26 + 28 + len(lines) * 20 + 14)
+            rows.append((yy, h, lines))
+            yy += h + 8
+        total = yy - 8
+        self.opt = max(0, min(self.opt, len(opts) - 1))
+        if self._ensure and self.col == 1:
+            ry, rh, _ = rows[self.opt]
+            if ry < self.scroll:
+                self.scroll = ry
+            elif ry + rh > self.scroll + area.h:
+                self.scroll = ry + rh - area.h
+            self._ensure = False
+        self.scroll = max(0.0, min(self.scroll, max(0, total - area.h)))
+        clip = gfx.get_clip(surf)
+        gfx.set_clip(surf, area.inflate(6, 6))
+        for i, (o, (ry, rh, lines)) in enumerate(zip(opts, rows)):
+            r = pygame.Rect(area.x, area.y + ry - int(self.scroll), area.w, rh)
+            if r.bottom < area.y - 6 or r.top > area.bottom + 6:
+                continue
+            focused = self.col == 1 and i == self.opt
+            gfx.rrect(surf, gfx.PANEL_HI if focused else gfx.BG2, r, 12)
+            gfx.rrect(surf, gfx.ACCENT if focused else gfx.LINE, r, 12, width=2 if focused else 1)
+            self.add_hit(r.clip(area), (lambda k=i: self._tap_row(k)))
+            gfx.text(surf, o["label"], (r.x + 20, r.y + 14), 20, gfx.TEXT, bold=True, max_w=text_w)
+            for j, ln in enumerate(lines):
+                gfx.text(surf, ln, (r.x + 20, r.y + 44 + j * 20), 15, gfx.DIM)
+            self._draw_control(surf, r, o, i, area)
+        gfx.set_clip(surf, clip)
+        gfx.scrollbar(surf, area, self.scroll, total, area.h, gap=6)
 
+    def _draw_control(self, surf, r, o, i, area) -> None:
+        k = o["kind"]
+        cx0 = r.right - 20 - self.CTRL_W + 10
+        cw = self.CTRL_W - 10
+        if k == "toggle":
+            sw = pygame.Rect(r.right - 20 - 68, r.centery - 18, 68, 36)
+            on = bool(o["get"]())
+            gfx.toggle_switch(surf, sw, on)
+            gfx.text(surf, "On" if on else "Off", (sw.x - 12, sw.centery), 17, gfx.TEXT if on else gfx.DIM,
+                     anchor="midright")
+            self.add_hit(sw.inflate(20, 12).clip(area), (lambda oo=o, ii=i: (setattr(self, "opt", ii),
+                                                                          setattr(self, "col", 1), self.activate(oo))))
+        elif k == "slider":
+            vals = o["values"]
+            idx = self._cur_idx(o)
+            gfx.text(surf, o["fmt"](vals[idx]), (r.right - 24, r.y + 14), 18, gfx.ACCENT, bold=True,
+                     anchor="topright")
+            sl = pygame.Rect(cx0, r.centery - 2, cw, 48)
+            steps = gfx.slider(surf, sl, idx, len(vals), self.col == 1 and i == self.opt)
+            self._ctl.append((sl, o, "slider"))
+        elif k == "cycle":
+            pill = pygame.Rect(cx0 + 20, r.centery - 24, cw - 20, 48)
+            gfx.rrect(surf, gfx.PANEL, pill, 12)
+            gfx.rrect(surf, gfx.LINE, pill, 12, width=1)
+            val = o["fmt"](o["get"]())
+            gfx.text(surf, val, pill.center, 18, gfx.TEXT, bold=True, anchor="center", max_w=pill.w - 100)
+            for sign, px in ((-1, pill.x + 24), (1, pill.right - 24)):
+                gfx.polygon(surf, gfx.ACCENT, [(px + 6 * -sign, pill.centery - 8), (px + 6 * -sign, pill.centery + 8),
+                                               (px + 6 * sign, pill.centery)])
+            left_zone = pygame.Rect(pill.x, pill.y, 56, pill.h)
+            right_zone = pygame.Rect(pill.right - 56, pill.y, 56, pill.h)
+            self.add_hit(left_zone.clip(area), (lambda oo=o, ii=i: (setattr(self, "opt", ii), setattr(self, "col", 1),
+                                                                    self.adjust(oo, -1))))
+            self.add_hit(right_zone.clip(area), (lambda oo=o, ii=i: (setattr(self, "opt", ii), setattr(self, "col", 1),
+                                                                     self.adjust(oo, 1))))
+        else:   # button / info
+            bw = 150 if o.get("button") else 0
+            bx = None
+            if o.get("button"):
+                bx = pygame.Rect(r.right - 20 - bw, r.centery - 24, bw, 48)
+                gfx.button(surf, bx, o["button"], self.t, primary=False, focused=False, size=18)
+                self.add_hit(bx.clip(area), (lambda oo=o, ii=i: (setattr(self, "opt", ii), setattr(self, "col", 1),
+                                                                 self.activate(oo))))
+            val = o.get("value")
+            if val:
+                vx = (bx.x - 16) if bx else r.right - 24
+                gfx.text(surf, val, (vx, r.centery), 17, o.get("color", gfx.DIM), anchor="midright",
+                         max_w=self.CTRL_W - bw - 20 if bw else self.CTRL_W)
 
+    def _tap_cat(self, k: int) -> None:
+        self.cat, self.opt, self.scroll = k, 0, 0.0
+        self.col = 0
+
+    def _tap_row(self, k: int) -> None:
+        self.col, self.opt = 1, k
+        o = self.options()[k]
+        if o["kind"] == "toggle":
+            self.activate(o)
 # ======================================================================= game form
 FORM_FIELDS = [
-    ("name", "Nazwa gry", "np. Cyberpunk 2077"),
-    ("steam_appid", "Steam AppID", "np. 1091500 (z adresu sklepu Steam)"),
-    ("nexus_domain", "Domena Nexus", "np. cyberpunk2077 (z adresu nexusmods.com/…)"),
-    ("mod_path", "Folder modów (względem gry)", "np. archive/pc/mod"),
-    ("install_mode", "Tryb instalacji", ""),
-    ("load_order", "Kolejność ładowania", ""),
-    ("game_root_markers", "Foldery od katalogu gry", "np. bin, r6, archive (oddzielone przecinkami)"),
-    ("game_path", "Ścieżka gry (ręcznie)", "puste = wykryj automatycznie"),
+    ("name", "Game name", "e.g. Cyberpunk 2077"),
+    ("steam_appid", "Steam AppID", "e.g. 1091500 (from the Steam store URL)"),
+    ("nexus_domain", "Nexus domain", "e.g. cyberpunk2077 (from nexusmods.com/...)"),
+    ("mod_path", "Mods folder (relative to the game)", "e.g. archive/pc/mod"),
+    ("install_mode", "Install mode", ""),
+    ("load_order", "Load order", ""),
+    ("game_root_markers", "Top-level game folders", "e.g. bin, r6, archive (comma separated)"),
+    ("game_path", "Game path (manual)", "empty = detect automatically"),
 ]
+INSTALL_MODE_LABELS = {"subfolder": "One folder per mod (UE / .pak)", "root": "Keep archive layout (e.g. Witcher 3)"}
+LOAD_ORDER_LABELS = {"": "None", "pak_prefix": ".pak files (numeric prefix)",
+                     "witcher3": "Witcher 3 priorities (mods.settings)"}
 
 
 class GameFormScreen(Screen):
+    ROW_H, GAP = 56, 8
+
     def __init__(self, app, game: GameProfile | None):
         super().__init__(app)
         self.original = game
@@ -817,6 +1122,7 @@ class GameFormScreen(Screen):
             "install_mode": "subfolder", "load_order": "", "game_root_markers": [], "strip_prefixes": [],
             "wrap_markers": [], "steam_dir_names": [], "game_path": ""}
         self.sel = 0
+        self.scroll = 0.0
         self.detected = None
         self._detect()
 
@@ -826,17 +1132,17 @@ class GameFormScreen(Screen):
                   lambda p: setattr(self, "detected", p or ""))
 
     def buttons(self):
-        b = [("Zapisz", self.save)]
+        b = [("Save", self.save)]
         if self.original:
-            b.append(("Przywróć domyślne" if self.original.builtin else "Usuń grę", self.delete))
-        b.append(("Anuluj", self.close))
+            b.append(("Restore defaults" if self.original.builtin else "Delete game", self.delete))
+        b.append(("Cancel", self.close))
         return b
 
     def count(self):
         return len(FORM_FIELDS) + len(self.buttons())
 
     def hints(self):
-        return [("A", "Edytuj"), ("MENU", "Zapisz"), ("B", "Anuluj")]
+        return [("A", "Edit"), ("MENU", "Save"), ("B", "Cancel")]
 
     def handle_action(self, a):
         if a == inp.UP:
@@ -849,6 +1155,9 @@ class GameFormScreen(Screen):
             self.save()
         elif a == inp.B:
             self.close()
+
+    def on_drag(self, dx, dy):
+        self.scroll -= dy
 
     def _value(self, key):
         v = self.data.get(key, "")
@@ -887,7 +1196,7 @@ class GameFormScreen(Screen):
     def save(self):
         d = self.data
         if not d.get("name") or not d.get("nexus_domain") or not d.get("mod_path"):
-            message(self.app, "Brakujące pola", "Uzupełnij co najmniej nazwę, domenę Nexus i folder modów.")
+            message(self.app, "Missing fields", "Fill in at least the game name, Nexus domain and mods folder.")
             return
         if not d.get("id"):
             d["id"] = slugify(d["nexus_domain"] or d["name"])
@@ -895,7 +1204,7 @@ class GameFormScreen(Screen):
                 d["id"] = slugify(d["name"]) + "-" + d["id"]
         save_user_game(GameProfile.from_dict(d))
         self.app.reload_games()
-        self.app.toast(f"Zapisano profil: {d['name']}", "ok")
+        self.app.toast(f"Profile saved: {d['name']}", "ok")
         self.close()
 
     def delete(self):
@@ -904,55 +1213,58 @@ class GameFormScreen(Screen):
         def go():
             delete_user_game(g.id)
             self.app.reload_games()
-            self.app.toast("Przywrócono profil domyślny" if g.builtin else f"Usunięto grę {g.name}", "ok")
+            self.app.toast("Default profile restored" if g.builtin else f"Removed {g.name}", "ok")
             self.app.pop_to_home()
 
         if g.builtin:
-            confirm(self.app, "Przywrócić domyślne?", "Twoje zmiany tego profilu zostaną usunięte.", go)
+            confirm(self.app, "Restore defaults?", "Your changes to this profile will be discarded.", go)
         else:
-            confirm(self.app, "Usunąć grę?", "Profil zostanie usunięty (zainstalowane mody pozostaną w grze).",
-                    go, yes="Usuń")
+            confirm(self.app, "Delete this game?", "The profile is removed (installed mods stay in the game).",
+                    go, yes="Delete")
 
     def draw(self, surf):
         surf.fill(gfx.BG)
-        self.draw_header(surf, "Edytuj grę" if self.original else "Dodaj grę",
-                         "Profil zapisywany w ~/.config/DeckNxMods/games.json")
-        area = pygame.Rect(100, CONTENT_TOP + 20, W - 200, CONTENT_BOTTOM - CONTENT_TOP - 30)
-        row_h, gap = 54, 8
-        y = area.y
+        self.draw_header(surf, "Edit game" if self.original else "Add a game",
+                         "Saved to ~/.config/DeckNxMods/games.json")
+        area = pygame.Rect(80, CONTENT_TOP + 16, W - 80 - 80, CONTENT_BOTTOM - CONTENT_TOP - 26)
+        pitch = self.ROW_H + self.GAP
+        n_fields = len(FORM_FIELDS)
+        total = n_fields * pitch + 46 + len(self.buttons()) * pitch
+        if getattr(self, "_seen", None) != self.sel:
+            self._seen = self.sel
+            y0 = self.sel * pitch + (46 if self.sel >= n_fields else 0)
+            if y0 < self.scroll:
+                self.scroll = y0
+            elif y0 + self.ROW_H > self.scroll + area.h:
+                self.scroll = y0 + self.ROW_H - area.h
+        self.scroll = max(0.0, min(self.scroll, max(0, total - area.h)))
+        clip = gfx.get_clip(surf)
+        gfx.set_clip(surf, area.inflate(10, 10))
+        y = area.y - int(self.scroll)
         for i, (key, label, ph) in enumerate(FORM_FIELDS):
-            r = pygame.Rect(area.x, y, area.w, row_h)
+            r = pygame.Rect(area.x, y, area.w, self.ROW_H)
             focused = i == self.sel
-            gfx.rrect(surf, gfx.PANEL_HI if focused else gfx.PANEL, r, 10)
-            if focused:
-                gfx.focus_ring(surf, r, self.t, 10)
-            gfx.text(surf, label, (r.x + 20, r.centery), 19, bold=True, anchor="midleft")
+            gfx.card(surf, r, focused, 12)
+            gfx.text(surf, label, (r.x + 20, r.centery), 19, bold=True, anchor="midleft", max_w=r.w // 2 - 30)
             val = self._value(key)
             if key == "load_order":
-                val = {"": "brak", "pak_prefix": "pliki .pak (prefiks numeryczny)",
-                       "witcher3": "priorytety Wiedźmina 3 (mods.settings)"}.get(val, val)
+                val = LOAD_ORDER_LABELS.get(val, val)
             if key == "install_mode":
-                val = {"subfolder": "osobny folder na mod (UE / .pak)",
-                       "root": "układ z archiwum (np. Wiedźmin 3)"}.get(val, val)
+                val = INSTALL_MODE_LABELS.get(val, val)
             gfx.text(surf, val or ph, (r.right - 20, r.centery), 17, gfx.TEXT if val else gfx.FAINT,
-                     anchor="midright", max_w=r.w - 360)
-            self.add_hit(r, (lambda k=i: (setattr(self, "sel", k), self.activate(k))))
-            y += row_h + gap
+                     anchor="midright", max_w=r.w // 2 - 10)
+            self.add_hit(r.clip(area), (lambda k=i: (setattr(self, "sel", k), self.activate(k))))
+            y += pitch
         det = self.detected
-        msg = ("Szukam gry…" if det is None else f"Wykryto: {det}" if det else
-               "Gra nie została znaleziona w bibliotekach Steam (sprawdź AppID lub podaj ścieżkę).")
+        msg = ("Looking for the game..." if det is None else f"Found: {det}" if det else
+               "Game not found in your Steam libraries (check the AppID or set the path).")
         gfx.text(surf, msg, (area.x + 6, y + 4), 16, gfx.OK if det else gfx.DIM, max_w=area.w)
-        y += 40
-        bx = area.x
+        y += 46
         for j, (label, _fn) in enumerate(self.buttons()):
-            i = len(FORM_FIELDS) + j
-            tw = gfx.text_size(label, 20, True)[0] + 60
-            r = pygame.Rect(bx, y, tw, 52)
-            focused = i == self.sel
-            primary = j == 0
-            gfx.rrect(surf, gfx.ACCENT if primary else (gfx.PANEL_HI if focused else gfx.PANEL), r, 12)
-            if focused:
-                gfx.focus_ring(surf, r, self.t)
-            gfx.text(surf, label, r.center, 20, gfx.BG if primary else gfx.TEXT, bold=True, anchor="center")
-            self.add_hit(r, (lambda k=i: (setattr(self, "sel", k), self.activate(k))))
-            bx += tw + 16
+            i = n_fields + j
+            r = pygame.Rect(area.x, y, 300, self.ROW_H - 4)
+            gfx.button(surf, r, label, self.t, primary=(j == 0), focused=(i == self.sel), size=20)
+            self.add_hit(r.clip(area), (lambda k=i: (setattr(self, "sel", k), self.activate(k))))
+            y += pitch
+        gfx.set_clip(surf, clip)
+        gfx.scrollbar(surf, area, self.scroll, total, area.h, gap=12)

@@ -21,13 +21,13 @@ def _checkbox(surf, rect, checked: bool, radio: bool = False, locked: bool = Fal
     r = pygame.Rect(rect)
     col = gfx.FAINT if locked else gfx.ACCENT
     if radio:
-        pygame.draw.circle(surf, col, r.center, r.w // 2, 3)
+        gfx.circle(surf, col, r.center, r.w // 2, 3)
         if checked:
-            pygame.draw.circle(surf, col, r.center, r.w // 2 - 6)
+            gfx.circle(surf, col, r.center, r.w // 2 - 6)
     else:
         gfx.rrect(surf, col, r, 6, width=3)
         if checked:
-            gfx.rrect(surf, col, r.inflate(-10, -10), 3)
+            gfx.rrect(surf, col, r.inflate(-12, -12), 3)
 
 
 class _ChoiceBase(Screen):
@@ -40,8 +40,8 @@ class _ChoiceBase(Screen):
         self.close()
 
     def ask_cancel(self) -> None:
-        confirm(self.app, "Anulować instalację?", "Mod nie zostanie zainstalowany.",
-                lambda: self.finish(None), yes="Anuluj instalację", no="Wróć")
+        confirm(self.app, "Cancel installation?", "The mod will not be installed.",
+                lambda: self.finish(None), yes="Cancel installation", no="Go back")
 
 
 # ======================================================================= FOMOD
@@ -70,7 +70,7 @@ class FomodScreen(_ChoiceBase):
 
     def hints(self):
         last = not self.wiz.has_next()
-        return [("A", "Zaznacz"), ("X", "Zainstaluj" if last else "Dalej"), ("Y", "Wstecz"), ("B", "Anuluj")]
+        return [("A", "Toggle"), ("X", "Install" if last else "Next"), ("B", "Cancel")]
 
     def next_step(self) -> None:
         errs = self.wiz.errors()
@@ -117,8 +117,8 @@ class FomodScreen(_ChoiceBase):
         if st is None:
             return
         idx = len([s for s in w.history]) + 1
-        self.draw_header(surf, w.cfg.name or "Instalator moda (FOMOD)",
-                         f"Krok {idx}: {st.name or 'Opcje'}", "Wybierz opcje instalacji")
+        self.draw_header(surf, w.cfg.name or "Mod installer (FOMOD)",
+                         f"Step {idx}: {st.name or 'Options'}", "Choose install options")
         rows = self.rows()
         pr = self.plugin_rows()
         self.sel = max(0, min(self.sel, len(pr) - 1)) if pr else 0
@@ -140,17 +140,17 @@ class FomodScreen(_ChoiceBase):
         if focus_y + fh > self.scroll + left.h:
             self.scroll = focus_y + fh - left.h
         self.scroll = max(0.0, min(self.scroll, max(0, total - left.h)))
-        clip = surf.get_clip()
-        surf.set_clip(left.inflate(10, 10))
+        clip = gfx.get_clip(surf)
+        gfx.set_clip(surf, left.inflate(10, 10))
         y = left.y - int(self.scroll)
         focused_plugin = None
         for i, (kind, gi, pi) in enumerate(rows):
             h = heights[i]
             if kind == "group":
                 g = st.groups[gi]
-                hint = {"SelectExactlyOne": "wybierz jedną", "SelectAtMostOne": "wybierz maks. jedną",
-                        "SelectAtLeastOne": "wybierz co najmniej jedną", "SelectAll": "wszystkie wymagane",
-                        "SelectAny": "dowolne"}.get(g.gtype, "")
+                hint = {"SelectExactlyOne": "pick one", "SelectAtMostOne": "pick at most one",
+                        "SelectAtLeastOne": "pick at least one", "SelectAll": "all required",
+                        "SelectAny": "pick any"}.get(g.gtype, "")
                 if y + h > left.y - 20 and y < left.bottom + 20:
                     gfx.text(surf, g.name, (left.x + 4, y + 10), 21, gfx.ACCENT, bold=True, max_w=left.w - 200)
                     gfx.text(surf, hint, (left.right - 8, y + 14), 15, gfx.DIM, anchor="topright")
@@ -171,8 +171,8 @@ class FomodScreen(_ChoiceBase):
                     _checkbox(surf, (r.x + 16, r.centery - 14, 28, 28), w.selected(gi, pi), radio, locked)
                     col = gfx.FAINT if typ == "NotUsable" else gfx.TEXT
                     gfx.text(surf, pl.name, (r.x + 62, r.y + 10), 20, col, bold=True, max_w=r.w - 200)
-                    tag = {"Recommended": "zalecane", "Required": "wymagane", "NotUsable": "niedostępne",
-                           "CouldBeUsable": "może nie działać"}.get(typ, "")
+                    tag = {"Recommended": "recommended", "Required": "required", "NotUsable": "unavailable",
+                           "CouldBeUsable": "may not work"}.get(typ, "")
                     if tag:
                         gfx.text(surf, tag, (r.right - 16, r.y + 12), 15, gfx.WARN if typ == "CouldBeUsable"
                                  else gfx.DIM, anchor="topright")
@@ -180,7 +180,8 @@ class FomodScreen(_ChoiceBase):
                     gfx.text(surf, first, (r.x + 62, r.y + 36), 15, gfx.DIM, max_w=r.w - 80)
                     self.add_hit(r.clip(left), (lambda k=i: self._tap_row(k)))
             y += h + (4 if kind == "plugin" else 0)
-        surf.set_clip(clip)
+        gfx.set_clip(surf, clip)
+        gfx.scrollbar(surf, left, self.scroll, total, left.h, gap=6)
 
         right = pygame.Rect(left.right + 28, TOP + 16, W - left.right - 60, BOTTOM - TOP - 84)
         gfx.rrect(surf, gfx.PANEL, right, 14)
@@ -192,24 +193,25 @@ class FomodScreen(_ChoiceBase):
                 ir = pygame.Rect(inner.x, inner.y, inner.w, int(inner.w * 9 / 16))
                 img = self.app.images.get(img_path, ir.size, cover=False)
                 if img:
-                    surf.blit(img, img.get_rect(center=ir.center))
+                    gfx.blit_center(surf, img, ir.center)
                 cy = ir.bottom + 12
             gfx.text(surf, focused_plugin.name, (inner.x, cy), 21, bold=True, max_w=inner.w)
             cy += 34
-            for ln in gfx.wrap(focused_plugin.description or "Brak opisu.", 17, inner.w, max_lines=(inner.bottom - cy) // 24):
+            for ln in gfx.wrap(focused_plugin.description or "No description.", 17, inner.w, max_lines=(inner.bottom - cy) // 24):
                 gfx.text(surf, ln, (inner.x, cy), 17, gfx.TEXT)
                 cy += 24
         # bottom bar: step buttons
-        by = BOTTOM - 56
+        by = BOTTOM - 62
         last = not w.has_next()
-        nb = pygame.Rect(W - 32 - 200, by, 200, 46)
+        nb = pygame.Rect(W - 32 - 200, by, 200, 52)
         gfx.rrect(surf, gfx.ACCENT, nb, 12)
-        gfx.text(surf, "Zainstaluj" if last else "Dalej", nb.center, 20, gfx.BG, bold=True, anchor="center")
+        gfx.text(surf, "Install" if last else "Next", nb.center, 20, (255, 255, 255), bold=True, anchor="center")
         self.add_hit(nb, self.next_step)
         if w.history:
-            bb = pygame.Rect(nb.x - 16 - 160, by, 160, 46)
+            bb = pygame.Rect(nb.x - 16 - 160, by, 160, 52)
             gfx.rrect(surf, gfx.PANEL_HI, bb, 12)
-            gfx.text(surf, "Wstecz", bb.center, 20, gfx.TEXT, bold=True, anchor="center")
+            gfx.rrect(surf, gfx.LINE, bb, 12, width=1)
+            gfx.text(surf, "Previous", bb.center, 20, gfx.TEXT, bold=True, anchor="center")
             self.add_hit(bb, self.prev_step)
         if self.err:
             gfx.text(surf, self.err, (32, by + 23), 17, gfx.WARN, anchor="midleft", max_w=640)
@@ -231,13 +233,22 @@ class VariantScreen(_ChoiceBase):
         self.selection = VariantSelection(p.tmp, p.variants)
         self.vs = p.variants
         self.sel = 0
+        self._acc = 0.0
 
     def hints(self):
-        return [("A", "Zaznacz"), ("X", "Zainstaluj"), ("B", "Anuluj")]
+        return [("A", "Toggle"), ("X", "Install"), ("B", "Cancel")]
+
+    def on_drag(self, dx, dy) -> None:
+        """Touch: dragging the list moves the highlighted row (one row per ~80 px)."""
+        self._acc -= dy
+        while abs(self._acc) >= 80:
+            step = 1 if self._acc > 0 else -1
+            self.sel = max(0, min(len(self.vs.variants) - 1, self.sel + step))
+            self._acc -= 80 * step
 
     def go(self) -> None:
         if not self.selection.chosen:
-            self.app.toast("Wybierz co najmniej jeden wariant", "warn")
+            self.app.toast("Select at least one variant", "warn")
             return
         self.finish(self.selection)
 
@@ -256,9 +267,9 @@ class VariantScreen(_ChoiceBase):
 
     def draw(self, surf) -> None:
         surf.fill(gfx.BG)
-        self.draw_header(surf, self.task.name, "To archiwum zawiera kilka wariantów – wybierz, które zainstalować",
-                         f"{len(self.selection.chosen)} z {len(self.vs.variants)} wybrane")
-        area = pygame.Rect(120, TOP + 20, W - 240, BOTTOM - TOP - 90)
+        self.draw_header(surf, self.task.name, "This archive contains several variants - choose which to install",
+                         f"{len(self.selection.chosen)} of {len(self.vs.variants)} selected")
+        area = pygame.Rect(120, TOP + 20, W - 250, BOTTOM - TOP - 96)
         row_h = 74
         per = max(1, area.h // (row_h + 8))
         start = max(0, min(self.sel - per // 2, len(self.vs.variants) - per))
@@ -270,17 +281,18 @@ class VariantScreen(_ChoiceBase):
                 gfx.focus_ring(surf, r, self.t)
             _checkbox(surf, (r.x + 20, r.centery - 15, 30, 30), v.name in self.selection.chosen)
             gfx.text(surf, v.name, (r.x + 72, r.y + 12), 22, bold=True, max_w=r.w - 260)
-            sample = ", ".join(os.path.basename(f) for f in v.files[:3]) + ("…" if len(v.files) > 3 else "")
+            sample = ", ".join(os.path.basename(f) for f in v.files[:3]) + ("..." if len(v.files) > 3 else "")
             gfx.text(surf, sample, (r.x + 72, r.y + 44), 15, gfx.DIM, max_w=r.w - 260)
-            gfx.text(surf, f"{files_pl(len(v.files))} · {human_size(v.size)}", (r.right - 20, r.centery), 16,
+            gfx.text(surf, f"{files_pl(len(v.files))}  |  {human_size(v.size)}", (r.right - 20, r.centery), 16,
                      gfx.DIM, anchor="midright")
             self.add_hit(r, (lambda k=i: self._tap(k)))
+        gfx.scrollbar(surf, area, start * (row_h + 8), len(self.vs.variants) * (row_h + 8), per * (row_h + 8), gap=8)
         if self.vs.common:
-            gfx.text(surf, f"+ {len(self.vs.common)} wspólnych plików zostanie zainstalowanych zawsze",
+            gfx.text(surf, f"+ {len(self.vs.common)} shared file(s) are always installed",
                      (area.x, area.bottom + 8), 16, gfx.DIM)
-        bb = pygame.Rect(W - 32 - 220, BOTTOM - 56, 220, 46)
+        bb = pygame.Rect(W - 32 - 220, BOTTOM - 62, 220, 52)
         gfx.rrect(surf, gfx.ACCENT, bb, 12)
-        gfx.text(surf, "Zainstaluj", bb.center, 20, gfx.BG, bold=True, anchor="center")
+        gfx.text(surf, "Install", bb.center, 20, (255, 255, 255), bold=True, anchor="center")
         self.add_hit(bb, self.go)
 
     def _tap(self, k: int) -> None:
@@ -305,10 +317,7 @@ class ModInspectScreen(Screen):
 
     def hints(self):
         m = self.mod
-        h = [("A", "Wyłącz" if m and m.enabled else "Włącz"), ("X", "Odinstaluj")]
-        if m and m.mod_id:
-            h.append(("Y", "Strona Nexus"))
-        return h + [("B", "Wstecz")]
+        return [("A", "Disable" if m and m.enabled else "Enable"), ("X", "Uninstall"), ("B", "Back")]
 
     def toggle(self) -> None:
         m = self.mod
@@ -339,11 +348,11 @@ class ModInspectScreen(Screen):
         def go():
             def done(_):
                 self.on_change()
-                self.app.toast(f"Usunięto: {m.name}", "ok")
+                self.app.toast(f"Removed: {m.name}", "ok")
                 self.close()
             run_async(self.app, lambda: self.app.mods.uninstall(self.game, m.key), done)
 
-        confirm(self.app, "Odinstalować mod?", f"„{m.name}” zostanie usunięty z gry i z dysku.", go, yes="Odinstaluj")
+        confirm(self.app, "Uninstall mod?", f"\"{m.name}\" will be removed from the game and from disk.", go, yes="Uninstall")
 
     def handle_action(self, a: str) -> None:
         m = self.mod
@@ -369,44 +378,51 @@ class ModInspectScreen(Screen):
         if not m:
             self.close()
             return
-        self.draw_header(surf, m.name, f"{self.game.name} · {'ręcznie dodany' if m.external else 'zainstalowany'}",
-                         "Włączony" if m.enabled else "Wyłączony")
+        self.draw_header(surf, m.name, f"{self.game.name}  |  {'added manually' if m.external else 'installed'}",
+                         "Enabled" if m.enabled else "Disabled")
         left = pygame.Rect(32, TOP + 20, 420, BOTTOM - TOP - 36)
-        gfx.rrect(surf, gfx.PANEL, left, 14)
+        gfx.card(surf, left, False, 14)
         thumb = self.app.images.get(m.thumbnail, (left.w - 32, int((left.w - 32) * 9 / 16))) if m.thumbnail else None
         y = left.y + 16
         if thumb:
-            surf.blit(gfx.rounded_image(thumb, 10), (left.x + 16, y))
-            y += thumb.get_height() + 14
+            gfx.blit(surf, gfx.rounded_image(thumb, 10), (left.x + 16, y))
+            y += gfx.image_size(thumb)[1] + 14
         size = self.app.mods.mod_size(self.game, m)
-        info = [("Wersja", m.version or "—"), ("Plik", m.file_name or "—"), ("Rozmiar", human_size(size)),
-                ("Pliki", str(len(m.files))),
-                ("Zainstalowano", time.strftime("%Y-%m-%d %H:%M", time.localtime(m.installed_at)) if m.installed_at else "—")]
+        info = [("Version", m.version or "-"), ("File", m.file_name or "-"), ("Size", human_size(size)),
+                ("Files", str(len(m.files))),
+                ("Installed", time.strftime("%Y-%m-%d %H:%M", time.localtime(m.installed_at)) if m.installed_at else "-")]
         if m.mod_id:
             info.append(("Nexus", f"#{m.mod_id}"))
         if m.options:
-            info.append(("Opcje", ", ".join(m.options)))
+            info.append(("Options", ", ".join(m.options)))
         for k, v in info:
             gfx.text(surf, k, (left.x + 20, y), 16, gfx.DIM)
             lines = gfx.wrap(v, 17, left.w - 160, max_lines=3)
             for i, ln in enumerate(lines):
                 gfx.text(surf, ln, (left.x + 150, y + i * 22), 17)
             y += max(1, len(lines)) * 22 + 8
-        sw = pygame.Rect(left.x + 20, left.bottom - 66, left.w - 40, 46)
-        gfx.rrect(surf, gfx.OK if m.enabled else gfx.PANEL_HI, sw, 12)
-        gfx.text(surf, "Włączony – stuknij, aby wyłączyć" if m.enabled else "Wyłączony – stuknij, aby włączyć",
-                 sw.center, 18, gfx.BG if m.enabled else gfx.TEXT, bold=True, anchor="center")
+        sw = pygame.Rect(left.x + 20, left.bottom - 72, left.w - 40, 52)
+        gfx.rrect(surf, gfx.ACCENT if m.enabled else gfx.PANEL_HI, sw, 12)
+        if not m.enabled:
+            gfx.rrect(surf, gfx.LINE, sw, 12, width=1)
+        gfx.text(surf, "Enabled - tap to disable" if m.enabled else "Disabled - tap to enable",
+                 sw.center, 18, (255, 255, 255) if m.enabled else gfx.TEXT, bold=True, anchor="center")
         self.add_hit(sw, self.toggle)
+        if m.mod_id:
+            nb2 = pygame.Rect(left.x + 20, sw.y - 60, left.w - 40, gfx.BTN_H)
+            gfx.button(surf, nb2, "Open Nexus page", self.t, size=17)
+            self.add_hit(nb2, lambda: self.app.open_url(
+                f"https://www.nexusmods.com/{self.game.nexus_domain}/mods/{m.mod_id}"))
 
-        right = pygame.Rect(left.right + 24, left.y, W - left.right - 56, left.h)
-        gfx.rrect(surf, gfx.PANEL, right, 14)
-        gfx.text(surf, "Pliki moda", (right.x + 22, right.y + 14), 20, bold=True)
-        inner = pygame.Rect(right.x + 22, right.y + 54, right.w - 44, right.h - 70)
+        right = pygame.Rect(left.right + 24, left.y, W - left.right - 24 - 46, left.h)
+        gfx.card(surf, right, False, 14)
+        gfx.section_title(surf, "Mod files", (right.x + 22, right.y + 14), 22)
+        inner = pygame.Rect(right.x + 22, right.y + 58, right.w - 44, right.h - 72)
         lh = 26
         files = sorted(m.files)
         self.scroll = max(0.0, min(self.scroll, max(0, len(files) * lh - inner.h)))
-        clip = surf.get_clip()
-        surf.set_clip(inner)
+        clip = gfx.get_clip(surf)
+        gfx.set_clip(surf, inner)
         first = int(self.scroll // lh)
         stage = self.app.mods.staging_dir(self.game, m.key)
         root = self.game.game_dir(self.app.settings.extra_library_paths)
@@ -422,7 +438,8 @@ class ModInspectScreen(Screen):
                     continue
             gfx.text(surf, f, (inner.x, py), 15, gfx.TEXT, max_w=inner.w - 110)
             gfx.text(surf, human_size(sz), (inner.right, py), 15, gfx.DIM, anchor="topright")
-        surf.set_clip(clip)
+        gfx.set_clip(surf, clip)
+        gfx.scrollbar(surf, right, self.scroll, len(files) * lh, inner.h, gap=6)
 
 
 # ======================================================================= report
@@ -434,15 +451,15 @@ class ReportScreen(Screen):
         self.scroll = 0.0
 
     def hints(self):
-        return [("A", "Eksportuj do ~/Downloads"), ("X", "Odśwież"), ("B", "Wstecz")]
+        return [("A", "Export to ~/Downloads"), ("X", "Refresh"), ("B", "Back")]
 
     def export(self) -> None:
         try:
             path = log.export_report(self.app)
-            message(self.app, "Raport zapisany", f"{path}\n\nDołącz ten plik do zgłoszenia problemu. "
-                                                 "Klucz API i tokeny są ukryte w raporcie.")
+            message(self.app, "Report saved", f"{path}\n\nAttach this file when you report a problem. "
+                                             "Your API key and tokens are hidden in the report.")
         except OSError as e:
-            self.app.toast(f"Nie udało się zapisać: {e}", "error")
+            self.app.toast(f"Could not save the report: {e}", "error")
 
     def handle_action(self, a: str) -> None:
         if a == inp.B:
@@ -465,27 +482,28 @@ class ReportScreen(Screen):
 
     def draw(self, surf) -> None:
         surf.fill(gfx.BG)
-        self.draw_header(surf, "Zgłoś problem", "Raport diagnostyczny i ostatnie wpisy logu (bez klucza API)")
-        area = pygame.Rect(32, TOP + 16, W - 64, BOTTOM - TOP - 80)
-        gfx.rrect(surf, gfx.PANEL, area, 12)
+        self.draw_header(surf, "Report a problem", "Diagnostic report and recent log entries (API key is redacted)")
+        area = pygame.Rect(32, TOP + 16, W - 78, BOTTOM - TOP - 88)
+        gfx.card(surf, area, False, 12)
         inner = area.inflate(-28, -24)
         if self.lines is None:
             self.lines = gfx.wrap(self.text, 15, inner.w)
         lh = 20
         self.scroll = max(0.0, min(self.scroll, max(0, len(self.lines) * lh - inner.h)))
         first = int(self.scroll // lh)
-        clip = surf.get_clip()
-        surf.set_clip(inner)
+        clip = gfx.get_clip(surf)
+        gfx.set_clip(surf, inner)
         for i in range(first, min(len(self.lines), first + inner.h // lh + 2)):
             ln = self.lines[i]
             col = gfx.ACCENT if ln.startswith("[") else gfx.ERR if " ERROR " in ln else gfx.WARN if " WARNING " in ln \
                 else gfx.TEXT
             gfx.text(surf, ln, (inner.x, inner.y + i * lh - int(self.scroll)), 15, col)
-        surf.set_clip(clip)
-        bw = 330
-        eb = pygame.Rect(W - 32 - bw, BOTTOM - 54, bw, 44)
+        gfx.set_clip(surf, clip)
+        gfx.scrollbar(surf, area, self.scroll, len(self.lines) * lh, inner.h, gap=8)
+        bw = 340
+        eb = pygame.Rect(W - 32 - bw, BOTTOM - 62, bw, 52)
         gfx.rrect(surf, gfx.ACCENT, eb, 12)
-        gfx.text(surf, "Eksportuj do ~/Downloads", eb.center, 18, gfx.BG, bold=True, anchor="center")
+        gfx.text(surf, "Export to ~/Downloads", eb.center, 19, (255, 255, 255), bold=True, anchor="center")
         self.add_hit(eb, self.export)
-        gfx.text(surf, f"{APP_NAME} · logi: {log.LOG_FILE}", (32, BOTTOM - 32), 14, gfx.FAINT,
+        gfx.text(surf, f"{APP_NAME}  |  logs: {log.LOG_FILE}", (32, BOTTOM - 36), 14, gfx.FAINT,
                  anchor="midleft", max_w=W - bw - 100)

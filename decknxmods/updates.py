@@ -59,7 +59,7 @@ def find_update(mod: InstalledMod, files: list[dict]) -> UpdateInfo | None:
     if installed:
         if installed["category"] == "OLD_VERSION" or latest["date"] > installed["date"]:
             if latest["date"] > installed["date"] or newer_version(latest["version"], installed["version"]):
-                return UpdateInfo(mod, latest, latest["version"], "nowsza wersja pliku")
+                return UpdateInfo(mod, latest, latest["version"], "newer file version")
         return None
     if mod.version and latest["version"] and newer_version(latest["version"], mod.version):
         return UpdateInfo(mod, latest, latest["version"], "nowsza wersja")
@@ -79,11 +79,11 @@ def check_app_update(repo: str, token: str = "") -> dict:
     try:
         r = requests.get(f"https://api.github.com/repos/{repo}/releases/latest", headers=_headers(token), timeout=15)
     except requests.RequestException as e:
-        raise RuntimeError(f"Błąd sieci: {e}") from e
+        raise RuntimeError(f"Network error: {e}") from e
     if r.status_code == 404:
-        raise RuntimeError("Nie znaleziono wydań (repozytorium prywatne? ustaw token GitHub w Ustawieniach).")
+        raise RuntimeError("No releases found (the repository may be private - update checks need access).")
     if r.status_code in (401, 403):
-        raise RuntimeError("GitHub odrzucił zapytanie (sprawdź token lub limit zapytań).")
+        raise RuntimeError("GitHub rejected the request (rate limit or missing access).")
     r.raise_for_status()
     data = r.json()
     tag = (data.get("tag_name") or "").lstrip("vV")
@@ -116,7 +116,7 @@ def download_app_asset(asset: dict, token: str = "", directory: str | None = Non
 def launch_game(game: GameProfile) -> str:
     """Start the game through Steam (`steam://rungameid/<AppID>`)."""
     if not game.steam_appid:
-        raise RuntimeError("Profil gry nie ma Steam AppID.")
+        raise RuntimeError("This game profile has no Steam AppID.")
     url = f"steam://rungameid/{game.steam_appid}"
     for cmd in (["steam", url], ["xdg-open", url]):
         try:
@@ -126,4 +126,4 @@ def launch_game(game: GameProfile) -> str:
             return url
         except OSError:
             continue
-    raise RuntimeError("Nie można uruchomić Steam (brak poleceń steam / xdg-open).")
+    raise RuntimeError("Could not start Steam (no steam / xdg-open command found).")

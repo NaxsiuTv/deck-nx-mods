@@ -18,7 +18,7 @@ V2 = "https://api.nexusmods.com/v2/graphql"
 TIMEOUT = 20
 
 SORTS = {
-    "downloads": "Najczęściej pobierane",
+    "downloads": "Most downloaded",
     "endorsements": "Najlepiej oceniane",
     "createdAt": "Najnowsze",
     "updatedAt": "Ostatnio zaktualizowane",
@@ -96,12 +96,12 @@ class NexusClient:
     # ---------------------------------------------------------------- v1 REST
     def _v1(self, path: str, params: dict | None = None):
         if not self.api_key:
-            raise NexusError("Brak klucza API Nexus Mods – ustaw go w Ustawieniach.")
+            raise NexusError("No Nexus Mods API key - set it in Settings.")
         try:
             r = self.session.get(V1 + path, params=params, timeout=TIMEOUT,
                                  headers={"apikey": self.api_key})
         except requests.RequestException as e:
-            raise NexusError(f"Błąd sieci: {e}") from e
+            raise NexusError(f"Network error: {e}") from e
         self.rate_daily = r.headers.get("X-RL-Daily-Remaining", self.rate_daily)
         self.rate_hourly = r.headers.get("X-RL-Hourly-Remaining", self.rate_hourly)
         if r.status_code == 200:
@@ -111,13 +111,13 @@ class NexusClient:
         except ValueError:
             msg = r.text
         if r.status_code == 401:
-            raise NexusError("Nieprawidłowy klucz API.", 401)
+            raise NexusError("Invalid API key.", 401)
         if r.status_code == 403 and "download_link" in path:
             raise PremiumRequired(
-                "Bezpośrednie pobieranie wymaga konta Premium. Użyj przycisku "
-                "„Mod Manager Download” na stronie moda (link nxm://).", 403)
+                "Direct downloads need a Premium account. Use the \"Mod Manager Download\" "
+                "button on the mod page (nxm:// link), or install a file you downloaded in a browser.", 403)
         if r.status_code == 429:
-            raise NexusError("Przekroczono limit zapytań Nexus Mods. Spróbuj później.", 429)
+            raise NexusError("Nexus Mods rate limit reached. Try again later.", 429)
         raise NexusError(f"Nexus API {r.status_code}: {str(msg)[:200]}", r.status_code)
 
     def validate(self) -> dict:
@@ -156,7 +156,7 @@ class NexusClient:
             r = self.session.post(V2, json={"query": query, "variables": variables or {}},
                                   timeout=TIMEOUT, headers=headers)
         except requests.RequestException as e:
-            raise NexusError(f"Błąd sieci: {e}") from e
+            raise NexusError(f"Network error: {e}") from e
         if r.status_code == 401 and self.api_key:
             # Retry anonymously – browsing does not need the key.
             r = self.session.post(V2, json={"query": query, "variables": variables or {}},
@@ -164,7 +164,7 @@ class NexusClient:
         try:
             payload = r.json()
         except ValueError:
-            raise NexusError(f"Nexus GraphQL {r.status_code}: niepoprawna odpowiedź", r.status_code)
+            raise NexusError(f"Nexus GraphQL {r.status_code}: invalid response", r.status_code)
         if payload.get("errors") and not payload.get("data"):
             raise NexusError("Nexus GraphQL: " + "; ".join(
                 e.get("message", "?") for e in payload["errors"])[:300], r.status_code)
@@ -177,7 +177,7 @@ class NexusClient:
         data = self._gql("query($d:String){ game(domainName:$d){ id name } }", {"d": domain})
         game = data.get("game")
         if not game:
-            raise NexusError(f"Nie znaleziono gry o domenie „{domain}” na Nexus Mods.")
+            raise NexusError(f"No game with domain \"{domain}\" was found on Nexus Mods.")
         with self._lock:
             self._game_ids[domain] = int(game["id"])
         return int(game["id"])
@@ -206,7 +206,7 @@ class NexusClient:
             data = self._gql(q, {"m": mod_id, "g": gid})
             node = data.get("mod")
             if not node:
-                raise NexusError(f"Mod #{mod_id} nie istnieje lub jest ukryty.")
+                raise NexusError(f"Mod #{mod_id} does not exist or is hidden.")
             return _norm_mod(node)
         except NexusError:
             if quiet:
@@ -259,7 +259,7 @@ class NexusClient:
         return out
 
     def requirements_many(self, domain: str, mod_ids: list[int]) -> dict[int, list[dict]]:
-        """Nexus mod requirements ("this mod needs …") for several mods."""
+        """Nexus mod requirements ("this mod needs ...") for several mods."""
         gid = self.game_id(domain)
         out: dict[int, list[dict]] = {}
         ids = [int(i) for i in mod_ids]
@@ -280,7 +280,7 @@ class NexusClient:
                  throttle=None) -> str:
         with self.session.get(url, stream=True, timeout=TIMEOUT) as r:
             if r.status_code != 200:
-                raise NexusError(f"Pobieranie nie powiodło się (HTTP {r.status_code}).", r.status_code)
+                raise NexusError(f"Download failed (HTTP {r.status_code}).", r.status_code)
             total = int(r.headers.get("Content-Length") or 0)
             done = 0
             tmp = dest + ".part"
@@ -325,7 +325,7 @@ def strip_markup(text: str) -> str:
     t = _IMG.sub("", t)
     t = _YT.sub("[wideo]", t)
     t = _URL.sub(lambda m: m.group(2), t)
-    t = re.sub(r"\[\*\]", "• ", t)
+    t = re.sub(r"\[\*\]", "- ", t)
     t = _BB_TAG.sub("", t)
     t = _HTML_TAG.sub("", t)
     t = _EMOJI.sub("", html.unescape(html.unescape(t)))
@@ -352,16 +352,14 @@ def human_size(n: int) -> str:
 
 
 def files_pl(n: int) -> str:
-    if n == 1:
-        return "1 plik"
-    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
-        return f"{n} pliki"
-    return f"{n} plików"
+    return "1 file" if n == 1 else f"{n} files"
 
 
 def human_count(n: int) -> str:
     if n >= 1_000_000:
-        return f"{n / 1_000_000:.1f} mln"
+        return f"{n / 1_000_000:.1f}M"
+    if n >= 10_000:
+        return f"{n // 1000}k"
     if n >= 1_000:
-        return f"{n / 1_000:.1f} tys."
+        return f"{n / 1_000:.1f}k"
     return str(n)

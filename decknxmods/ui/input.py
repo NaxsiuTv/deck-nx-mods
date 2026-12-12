@@ -57,6 +57,7 @@ class InputMapper:
         self.axis_state: dict[tuple, str | None] = {}
         self.last_device = "pad"
         self.text_mode = False                     # keyboard typing goes to text, not actions
+        self._rescan_in = 2.0
         if sdl_controller is not None:
             try:
                 sdl_controller.init()
@@ -66,6 +67,7 @@ class InputMapper:
 
     # -------------------------------------------------------------- devices
     def scan(self) -> None:
+        """(Re)open every connected pad: built-in handheld pad plus any USB/Bluetooth pads."""
         try:
             count = pygame.joystick.get_count()
         except pygame.error:
@@ -86,6 +88,21 @@ class InputMapper:
                     self.joysticks[iid] = j
             except Exception:  # noqa: BLE001 - device vanished mid-scan
                 continue
+        # forget pads that are gone
+        try:
+            alive = {pygame.joystick.Joystick(i).get_instance_id() for i in range(count)}
+        except pygame.error:
+            alive = set()
+        for iid in list(self.controllers):
+            if iid not in alive:
+                self.controllers.pop(iid, None)
+        for iid in list(self.joysticks):
+            if iid not in alive:
+                self.joysticks.pop(iid, None)
+
+    @property
+    def pad_count(self) -> int:
+        return len(self.controllers) + len(self.joysticks)
 
     @property
     def has_pad(self) -> bool:
@@ -113,18 +130,21 @@ class InputMapper:
             iid = getattr(ev, "instance_id", None)
             self.controllers.pop(iid, None)
             self.joysticks.pop(iid, None)
+            for src in [k for k in self.held if str(iid) in k.split(":")[:2]]:
+                self.held.pop(src, None)
+                self.timer.pop(src, None)
         elif t in _CTRL_EVENTS:
             self.last_device = "pad"
             if t == pygame.CONTROLLERBUTTONDOWN:
                 act = self.ctrl_buttons.get(ev.button)
                 if act in DIRS:
-                    self._press_dir("dpad", act, out)
+                    self._press_dir(f"dpad:{ev.instance_id}", act, out)
                 elif act:
                     out.append(act)
             elif t == pygame.CONTROLLERBUTTONUP:
                 act = self.ctrl_buttons.get(ev.button)
-                if act in DIRS and self.held.get("dpad") == act:
-                    self._press_dir("dpad", None, out)
+                if act in DIRS and self.held.get(f"dpad:{ev.instance_id}") == act:
+                    self._press_dir(f"dpad:{ev.instance_id}", None, out)
             else:
                 self._axis(("c", ev.instance_id, ev.axis), ev.value / 32767.0, out,
                            horizontal=ev.axis in (getattr(pygame, "CONTROLLER_AXIS_LEFTX", 0),),
@@ -141,7 +161,7 @@ class InputMapper:
             self.last_device = "pad"
             x, y = ev.value
             d = LEFT if x < 0 else RIGHT if x > 0 else UP if y > 0 else DOWN if y < 0 else None
-            self._press_dir(f"hat{ev.instance_id}", d, out)
+            self._press_dir(f"hat:{ev.instance_id}", d, out)
         elif t == pygame.JOYAXISMOTION and ev.instance_id not in self.controllers:
             if ev.axis in (0, 1):
                 self._axis(("j", ev.instance_id, ev.axis), ev.value, out,
@@ -181,10 +201,14 @@ class InputMapper:
         if d != prev:
             self.axis_state[key] = d
             self.last_device = "pad"
-            self._press_dir(f"axis{key}", d, out)
+            self._press_dir(f"axis:{key[1]}:{key}", d, out)
 
     def update(self, dt: float) -> list[str]:
         out = []
+        self._rescan_in -= dt
+        if self._rescan_in <= 0:          # catches pads whose hot-plug event we missed
+            self._rescan_in = 3.0
+            self.scan()
         for src, d in list(self.held.items()):
             self.timer[src] = self.timer.get(src, REPEAT_DELAY) - dt
             if self.timer[src] <= 0:

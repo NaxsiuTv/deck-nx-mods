@@ -1,90 +1,92 @@
 # DeckNxMods
 
-Pełnoekranowy menedżer modów [Nexus Mods](https://www.nexusmods.com) dla **Steam Decka** (SteamOS, Linux x86_64),
-zaprojektowany do uruchamiania w **Gaming Mode** jako gra spoza Steam. Ciemny interfejs w stylu Big Picture,
-pełna obsługa pada i ekranu dotykowego.
+A full-screen [Nexus Mods](https://www.nexusmods.com) manager for the **Steam Deck** (SteamOS, Linux x86_64),
+built to run in **Gaming Mode** as a non-Steam game. Dark graphite UI with a magenta accent, usable with the
+built-in controls, any number of external pads, or the touch screen alone.
 
-## Funkcje
+## Features
 
-- **Sterowanie padem** – krzyżak/lewy analog: nawigacja, **A** wybierz, **B** wstecz, **X** szukaj / usuń,
-  **Y** sortowanie / szczegóły / ustawienia, **LB/RB** (lub LT/RT) zakładki, **MENU** opcje, **VIEW** kolejka pobierania.
-  Dotyk: stuknięcie wybiera, przeciągnięcie przewija, podpowiedzi przycisków na dole też da się stuknąć.
-- **Nexus Mods** – osobisty klucz API (zapisany lokalnie w `~/.config/DeckNxMods/settings.json`, prawa `600`),
-  przeglądanie (najczęściej pobierane, najlepiej oceniane, najnowsze, zaktualizowane), wyszukiwanie,
-  „Na czasie”, śledzone mody, miniatury, opisy, lista plików.
-- **Instalacja jednym przyciskiem** – pobieranie i rozpakowanie `.zip` / `.7z` / `.rar` (dołączony statyczny `7zz`)
-  prosto do folderu modów gry; włączanie/wyłączanie bez ponownego pobierania; usuwanie z przywróceniem
-  nadpisanych plików gry.
-- **Steam** – automatyczne wykrywanie bibliotek: `~/.local/share/Steam/steamapps`, wpisy z `libraryfolders.vdf`
-  oraz karty SD w `/run/media/...`; gra lokalizowana po `appmanifest_<AppID>.acf`.
-- **Linki `nxm://`** – przycisk „Mod Manager Download” na stronie Nexusa (tryb pulpitu) przekazuje plik
-  do działającego DeckNxMods (konta bez Premium).
-- **Pliki lokalne** – instalacja archiwów z `~/Downloads`.
+- **Controls** - D-pad / left stick to move, **A** select, **B** back, **X / Y** context actions, **LB / RB** tabs,
+  **MENU** options, **VIEW** launch the game. Every screen also works by touch: a big `<- Back` button in the
+  top-left corner, 48 px+ buttons, finger-drag scrolling with momentum and a visible scrollbar on every long list.
+- **Several controllers at once** - the built-in pad plus Xbox / PlayStation / generic pads over USB or
+  Bluetooth, including pads connected while the app is running.
+- **Crisp native-resolution rendering** - the window is drawn at its real size (1280x800 on the Deck;
+  1920x1200 and others are scaled without blur; other aspect ratios are letterboxed).
+- **Nexus Mods** - personal API key (stored locally in `~/.config/DeckNxMods/settings.json`, mode `600`),
+  browse, search, trending, tracked mods, thumbnails, descriptions and file lists.
+- **One-tap install** - on a mod page, a big magenta **Download & Install** button with a file / version
+  selector right below it. `.zip` / `.7z` / `.rar` archives are unpacked into the game's mod folder; enabling and
+  disabling never needs a re-download; removing restores any game file a mod had overwritten.
+- **Variants** - archives with `fomod/ModuleConfig.xml` (steps, groups, conditions, descriptions, images) or
+  several variant folders (for example outfit colours) show a picker before anything is extracted.
+- **Existing mods** - mod folders are scanned at startup; mods added by hand or by other tools can be enabled,
+  disabled and deleted.
+- **Game actions** - **Launch game** (`steam://rungameid/<AppID>`), **Disable All** (Vanilla mode, reversible)
+  and **Reset Game Modding** (with confirmation).
+- **Game tabs** - Browse, Trending, Tracked, My Mods, Load Order, Health (conflicts, missing requirements,
+  quick fixes), Updates (mods and DeckNxMods itself) and Downloaded (install archives from `~/Downloads`).
+- **Steam** - Steam libraries are detected automatically, including the SD card.
+- **`nxm://` links** - the "Mod Manager Download" button on Nexus (Desktop Mode) hands the file to the running
+  app (this is the way to install with a Free account).
 
-### Nowości w 0.2.0
+### Settings
 
-- **Warianty modów** – archiwa z `fomod/ModuleConfig.xml` (kroki, grupy, warunki, opisy, obrazki) oraz archiwa
-  z kilkoma folderami-wariantami (np. różne stroje) pokazują przed instalacją ekran wyboru pod pada i dotyk
-  zamiast wypakowywać wszystko naraz. Wybrane opcje są zapisane przy modzie.
-- **Istniejące mody** – przy starcie i przy wejściu do gry skanowane są foldery modów (`mods`,
-  `SB/Content/Paks/~mods`). Mody wrzucone ręcznie lub innym narzędziem są dodawane do menedżera i można je
-  włączać, wyłączać i usuwać.
-- **Szybkie akcje gry** – **Uruchom grę** (`steam://rungameid/<AppID>`, przycisk **VIEW**), **Disable All**
-  (tryb Vanilla: wyłącza wszystkie mody bez usuwania, „Przywróć mody” włącza je z powrotem) i **Reset Game
-  Modding** (z potwierdzeniem; odinstalowuje wszystko i czyści folder modów).
-- **Zakładki gry**: *Moje mody* (rozmiar, wersja, lista plików, włączanie/usuwanie), *Kolejność* (priorytety),
-  *Zdrowie* (konflikty, brakujące wymagania z API Nexusa, naprawa struktury folderów i uprawnień),
-  *Aktualizacje* (mody z Nexusa i nowe wydania DeckNxMods), *Pobrane* (instalacja archiwów z `~/Downloads`
-  jednym kliknięciem; nazwy `Nazwa-ID-wersja-czas.zip` są rozpoznawane).
-- **Ustawienia** – nazwa konta, status Premium/Free, ustawienie Adult Content z profilu Nexusa (filtr 18+:
-  ukrywaj / zgodnie z profilem / pokazuj), pobieranie równoległe, Download-ahead/Unpack-ahead, język modów
-  (filtr przeglądania), limit przepustowości, Disk Safety (blokada poniżej ustalonej ilości wolnych GB)
-  i **Zgłoś problem** (raport diagnostyczny + eksport logu do `~/Downloads`, bez klucza API).
+Two-column layout: categories on the left, options with short descriptions on the right.
 
-#### Kolejność ładowania
+| Category | Options |
+|---|---|
+| Account & API | API key (type, paste from clipboard, load from file), account status (Premium / Free), adult (NSFW) filter: hide / follow Nexus profile / show |
+| Downloads & Storage | Parallel downloads, Download-ahead buffer, Unpack ahead, Bandwidth limit, Disk Safety, keep archives |
+| Content & Display | Mod language, touch scroll speed, controller hints |
+| Diagnostics | Report a problem (anonymised logs exported to `~/Downloads`), Steam libraries, extra library, add to Steam, version |
 
-- **Stellar Blade** – Unreal ładuje pliki `.pak` z `~mods` alfabetycznie, a późniejsze wygrywają. DeckNxMods
-  nadaje folderom/plikom modów numeryczny prefiks (`001_`, `002_`, …) zgodny z kolejnością na liście
-  (niżej = ładowany później = wygrywa).
-- **The Witcher 3** – priorytety zapisywane w `mods.settings` w prefiksie Proton
-  (`compatdata/292030/pfx/.../Documents/The Witcher 3/`; folder powstaje po pierwszym uruchomieniu gry).
-  Wyżej na liście = niższy numer priorytetu = wygrywa konflikty (konwencja społeczności; sprawdź w Script
-  Mergerze, jeśli używasz).
-- Własne gry: pole `load_order` w profilu (`pak_prefix`, `witcher3` lub puste).
+### Load order
 
-### Wbudowane gry
+- **Stellar Blade** - Unreal loads `.pak` files alphabetically and later files win. DeckNxMods prefixes mod
+  folders / files with `001_`, `002_`, ... to match the list (lower in the list = loads later = wins).
+- **The Witcher 3** - priorities are written to `mods.settings` in the Proton prefix
+  (`compatdata/292030/pfx/.../Documents/The Witcher 3/`, created after the first launch). Higher in the list =
+  lower priority number = wins (community convention).
+- Custom games: set `load_order` in the profile (`pak_prefix`, `witcher3` or empty).
 
-| Gra | Steam AppID | Domena Nexus | Folder modów |
+### Built-in games
+
+| Game | Steam AppID | Nexus domain | Mods folder |
 |---|---|---|---|
 | Stellar Blade | 3489700 | `stellarblade` | `SB/Content/Paks/~mods` |
 | The Witcher 3: Wild Hunt | 292030 | `witcher3` | `mods` |
 
-## Instalacja na Steam Decku
+## Installing on a Steam Deck
 
-1. Przełącz się na **tryb pulpitu**.
-2. Pobierz `DeckNxMods-<wersja>-steamos-x86_64.tar.gz` z zakładki **Releases** (lub artefakt z **Actions**)
-   i rozpakuj (Dolphin → prawy klik → *Rozpakuj*).
-3. Kliknij dwukrotnie **„Install DeckNxMods.desktop”** (albo w Konsoli: `./install.sh`).
-   Instalator skopiuje aplikację do `~/.local/share/DeckNxMods/app`, doda ją do menu, zarejestruje `nxm://`
-   i – po zamknięciu Steam na chwilę – doda **DeckNxMods do biblioteki Steam** razem z grafikami.
-4. Wróć do **Gaming Mode** – DeckNxMods jest w bibliotece w sekcji *Gry spoza Steam*.
+1. Switch to **Desktop Mode**.
+2. Download `DeckNxMods-<version>-steamos-x86_64.tar.gz` from **Releases** and extract it.
+3. Double-click **"Install DeckNxMods.desktop"** (or run `./install.sh` in a terminal). The installer copies the
+   app to `~/.local/share/DeckNxMods/app`, adds a menu entry, registers `nxm://` and - after closing Steam for a
+   moment - adds **DeckNxMods to your Steam library** with artwork. The shortcut's launch options are
+   `DECKNXMODS_SIZE=1280x800 %command%`, so it renders at the Deck's native resolution.
+4. While installing, the terminal asks you to **paste your Nexus Mods API key** (the text is hidden). Press Enter to
+   keep the key that is already saved or to skip. The key goes straight to `~/.config/DeckNxMods/settings.json`
+   and the rest of your settings are left untouched.
+5. Return to **Gaming Mode** - DeckNxMods is in your library under *Non-Steam Games*.
 
-Opcje: `./install.sh --no-steam` (bez skrótu w Steam), `./install.sh --yes` (bez pytań).
-Odinstalowanie: `./uninstall.sh` (`--purge` usuwa także ustawienia i magazyn modów).
+Options: `./install.sh --no-steam` (no Steam shortcut), `./install.sh --yes` (no questions; set
+`DECKNXMODS_API_KEY` in the environment to provide the key). Uninstall: `./uninstall.sh` (`--purge` also removes
+settings and the mod store).
 
-## Klucz API
+## API key
 
-Na stronie <https://next.nexusmods.com/settings/api-keys> skopiuj *Personal API Key*. W aplikacji: **Y → Klucz API**.
-Możesz go wkleić („Wklej”), wpisać klawiaturą ekranową, klawiaturą Steam (**Steam + X**) albo zapisać w pliku
-`~/nexus_apikey.txt` i użyć **Wczytaj klucz z pliku**.
+Copy the *Personal API Key* from <https://next.nexusmods.com/settings/api-keys>. In the app: **Settings >
+Account & API**. Paste it with the **Paste** button, type it with the on-screen keyboard, use Steam's keyboard
+(**Steam + X**), or save it in `~/nexus_apikey.txt` and use **Load**.
 
-> Nexus Mods pozwala na bezpośrednie pobieranie z aplikacji tylko kontom **Premium**. Na koncie darmowym
-> użyj przycisku „Mod Manager Download” na stronie moda w trybie pulpitu – link `nxm://` trafi do DeckNxMods.
-> Przeglądanie i wyszukiwanie działa bez klucza.
+> Nexus Mods only allows direct downloads from apps for **Premium** accounts. With a Free account, use
+> "Mod Manager Download" on the mod page in Desktop Mode (the `nxm://` link opens DeckNxMods) or download in a
+> browser and install from the **Downloaded** tab. Browsing and searching work without a key.
 
-## Dodawanie gier
+## Adding games
 
-W aplikacji: kafelek **Dodaj grę** (albo **X** na grze, by ją edytować). Lub ręcznie w
+In the app: the **Add a game** tile (or **X** on a game to edit it). Or by hand in
 `~/.config/DeckNxMods/games.json`:
 
 ```json
@@ -106,36 +108,36 @@ W aplikacji: kafelek **Dodaj grę** (albo **X** na grze, by ją edytować). Lub 
 }
 ```
 
-| Pole | Znaczenie |
+| Field | Meaning |
 |---|---|
-| `mod_path` | folder modów względem katalogu gry |
-| `install_mode` | `subfolder` – każdy mod w osobnym folderze `mod_path/<mod>/` (Unreal `.pak`), `root` – układ z archiwum |
-| `game_root_markers` | jeśli archiwum zawiera te foldery (np. `bin`, `SB`), pliki trafiają względem katalogu gry |
-| `strip_prefixes` | foldery „opakowujące” do pominięcia (np. `~mods`) |
-| `wrap_markers` | w trybie `root`: folder (np. `content`), który musi leżeć w folderze moda – brakujący zostanie utworzony |
-| `load_order` | `pak_prefix`, `witcher3` albo puste – sposób ustawiania kolejności |
-| `game_path` | ręczna ścieżka gry (puste = wykrywanie Steam) |
+| `mod_path` | mods folder relative to the game directory |
+| `install_mode` | `subfolder` - every mod in its own `mod_path/<mod>/` folder (Unreal `.pak`), `root` - keep the archive layout |
+| `game_root_markers` | if the archive contains these folders (for example `bin`, `SB`), files are placed relative to the game directory |
+| `strip_prefixes` | wrapper folders to drop (for example `~mods`) |
+| `wrap_markers` | in `root` mode: a folder (for example `content`) that must exist inside the mod folder - it is created if missing |
+| `load_order` | `pak_prefix`, `witcher3` or empty - how load order is applied |
+| `game_path` | manual game path (empty = detect through Steam) |
 
-Wpis z tym samym `id` co wbudowany profil nadpisuje go.
+An entry with the same `id` as a built-in profile overrides it.
 
-## Gdzie są dane
+## Where data lives
 
-| Ścieżka | Zawartość |
+| Path | Contents |
 |---|---|
-| `~/.config/DeckNxMods/settings.json` | ustawienia i klucz API |
-| `~/.config/DeckNxMods/games.json` | Twoje profile gier |
-| `~/.local/share/DeckNxMods/downloads/` | pobrane archiwa |
-| `~/.local/share/DeckNxMods/staging/` | kopie zainstalowanych modów (do włączania/wyłączania) |
-| `~/.local/share/DeckNxMods/installed/` | rejestr zainstalowanych modów (kolejność, tryb Vanilla) |
-| `~/.local/share/DeckNxMods/logs/` | log aplikacji (klucz API jest maskowany) |
+| `~/.config/DeckNxMods/settings.json` | settings and API key |
+| `~/.config/DeckNxMods/games.json` | your game profiles |
+| `~/.local/share/DeckNxMods/downloads/` | downloaded archives |
+| `~/.local/share/DeckNxMods/staging/` | copies of installed mods (for enable / disable) |
+| `~/.local/share/DeckNxMods/installed/` | registry of installed mods (order, Vanilla mode) |
+| `~/.local/share/DeckNxMods/logs/` | application log (API key, account name and home path are redacted in reports) |
 
-## Budowanie
+## Building
 
-GitHub Actions (`.github/workflows/build.yml`) na każdym pushu buduje paczkę PyInstaller na Ubuntu 22.04
-(zgodna z glibc SteamOS), dołącza statyczny 7-Zip (`7zzs`) i font Noto Sans, uruchamia testy i `--selftest`,
-testuje instalator i publikuje artefakt. Tag `v*` tworzy Release.
+GitHub Actions (`.github/workflows/build.yml`) builds a PyInstaller package on Ubuntu 22.04 (glibc-compatible
+with SteamOS) on every push, bundles a static 7-Zip (`7zzs`) and the Noto Sans font, runs the tests and
+`--selftest`, tests the installer and publishes an artifact. A `v*` tag creates a Release.
 
-Lokalnie:
+Locally:
 
 ```bash
 pip install -r requirements.txt pytest
@@ -143,17 +145,20 @@ python -m pytest tests
 python -m decknxmods --windowed
 ```
 
-Klawiatura w trybie deweloperskim: strzałki, Enter (A), Esc (B), F3 (X), F4 (Y), PgUp/PgDn (LB/RB), F10 (MENU), F9 (VIEW).
+Set `DECKNXMODS_SIZE=1920x1200` to try another resolution. Keyboard in development mode: arrows, Enter (A),
+Esc (B), F3 (X), F4 (Y), PgUp / PgDn (LB / RB), F10 (MENU), F9 (VIEW).
 
-## Ograniczenia
+## Limitations
 
-- FOMOD: obsługiwane są kroki, grupy, flagi, zależności plików i warunkowe instalacje; nietypowe rozszerzenia
-  (np. skrypty C#/`.dll` instalatora) są ignorowane.
-- Sprawdzanie aktualizacji aplikacji dla **prywatnego** repozytorium wymaga tokenu GitHub z dostępem do odczytu
-  (Ustawienia → Token GitHub). Aktualizacja = pobranie paczki do `~/Downloads` i uruchomienie `install.sh`.
-- Konflikty wykrywane są po ścieżkach plików; zawartość `.pak` nie jest porównywana.
+- FOMOD: steps, groups, flags, file dependencies and conditional installs are supported; installer scripts
+  (C# / `.dll`) are ignored.
+- Update checks for DeckNxMods itself need access to the release repository; for a **private** repository put a
+  read-only `github_token` in `settings.json` (there is no field for it in the UI). The update is a package
+  downloaded to `~/Downloads` that you install with `install.sh`.
+- Conflicts are detected by file path; the contents of `.pak` files are not compared.
+- Not tested on a physical Steam Deck; Nexus-account features need a real API key.
 
-## Licencja
+## License
 
-MIT. Dołączony 7-Zip – licencja GNU LGPL + ograniczenie unRAR (`bin/7zip-License.txt`).
-Font Noto Sans – SIL Open Font License.
+MIT. The bundled 7-Zip is under GNU LGPL + the unRAR restriction (`bin/7zip-License.txt`).
+The Noto Sans font is under the SIL Open Font License.

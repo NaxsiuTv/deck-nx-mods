@@ -8,7 +8,10 @@ APP_SRC="$SRC/DeckNxMods"
 DEST="${XDG_DATA_HOME:-$HOME/.local/share}/DeckNxMods/app"
 APPS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 ICON_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps"
+SETTINGS="${XDG_CONFIG_HOME:-$HOME/.config}/DeckNxMods/settings.json"
 BIN="$DEST/DeckNxMods"
+# The Steam shortcut renders at the Deck's native resolution (crisp, never upscaled).
+STEAM_RESOLUTION="1280x800"
 
 ADD_STEAM=1
 ASSUME_YES=0
@@ -19,14 +22,14 @@ for arg in "$@"; do
   esac
 done
 
-say() { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
+say() { printf '\033[1;35m==>\033[0m %s\n' "$*"; }
 
 if [[ ! -x "$APP_SRC/DeckNxMods" ]]; then
-  echo "Nie znaleziono $APP_SRC/DeckNxMods – uruchom skrypt z rozpakowanej paczki." >&2
+  echo "Could not find $APP_SRC/DeckNxMods - run this script from the extracted package." >&2
   exit 1
 fi
 
-say "Kopiowanie aplikacji do $DEST"
+say "Copying the app to $DEST"
 rm -rf "$DEST.new"
 mkdir -p "$DEST.new"
 cp -a "$APP_SRC/." "$DEST.new/"
@@ -35,20 +38,20 @@ mv "$DEST.new" "$DEST"
 chmod +x "$BIN"
 [[ -f "$DEST/bin/7zz" ]] && chmod +x "$DEST/bin/7zz"
 
-say "Generowanie ikony i grafik"
+say "Generating icon and artwork"
 ART="$DEST/art"
 "$BIN" --export-art "$ART" >/dev/null
 mkdir -p "$ICON_DIR"
 cp "$ART/icon.png" "$ICON_DIR/decknxmods.png"
 
-say "Tworzenie skrótu w menu aplikacji (obsługa linków nxm://)"
+say "Creating the application menu entry (handles nxm:// links)"
 mkdir -p "$APPS_DIR" "$HOME/.local/bin"
-cat > "$APPS_DIR/decknxmods.desktop" <<EOF
+cat > "$APPS_DIR/decknxmods.desktop" <<EOT
 [Desktop Entry]
 Type=Application
 Name=DeckNxMods
 GenericName=Nexus Mods Manager
-Comment=Menedżer modów Nexus Mods dla Steam Decka
+Comment=Nexus Mods manager for Steam Deck
 Exec="$BIN" %u
 Path=$DEST
 Icon=decknxmods
@@ -56,29 +59,58 @@ Terminal=false
 Categories=Game;Utility;
 MimeType=x-scheme-handler/nxm;x-scheme-handler/nxm-protocol;
 StartupNotify=false
-EOF
+EOT
 ln -sf "$BIN" "$HOME/.local/bin/decknxmods"
 command -v update-desktop-database >/dev/null && update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
 command -v xdg-mime >/dev/null && xdg-mime default decknxmods.desktop x-scheme-handler/nxm >/dev/null 2>&1 || true
+
+# --- Nexus Mods API key: the only thing we ask for -------------------------------------------
+# Pasted text is not echoed and is passed on stdin (never on a command line). Pressing Enter
+# keeps the key that is already saved. Other settings in settings.json are left untouched.
+have_key=0
+[[ -f "$SETTINGS" ]] && grep -Eq '"api_key"[[:space:]]*:[[:space:]]*"[^"]{8,}"' "$SETTINGS" && have_key=1
+API_KEY="${DECKNXMODS_API_KEY:-}"
+if [[ -z "$API_KEY" && $ASSUME_YES -eq 0 && -t 0 ]]; then
+  echo
+  echo "Paste your Nexus Mods API key and press Enter."
+  echo "(Get it at https://next.nexusmods.com/settings/api-keys - 'Personal API Key')"
+  if [[ $have_key -eq 1 ]]; then
+    echo "A key is already saved - just press Enter to keep it."
+  else
+    echo "Press Enter to skip; you can also paste it later in the app (Settings > Account & API)."
+  fi
+  read -r -s -p "API key: " API_KEY || API_KEY=""
+  echo
+fi
+if [[ -n "$API_KEY" ]]; then
+  if printf '%s' "$API_KEY" | "$BIN" --set-api-key; then
+    :
+  else
+    echo "The key was not saved. You can paste it in the app: Settings > Account & API."
+  fi
+elif [[ $have_key -eq 1 ]]; then
+  say "Keeping the saved API key"
+fi
+unset API_KEY
 
 if [[ $ADD_STEAM -eq 1 ]]; then
   STEAM_WAS_RUNNING=0
   if pgrep -x steam >/dev/null 2>&1 || pgrep -f 'steamwebhelper' >/dev/null 2>&1; then
     STEAM_WAS_RUNNING=1
     echo
-    echo "Steam jest uruchomiony. Aby dodać DeckNxMods jako grę spoza Steam, Steam musi zostać"
-    echo "zamknięty na chwilę (inaczej nadpisze zmianę przy wyjściu)."
+    echo "Steam is running. To add DeckNxMods as a non-Steam game, Steam has to be closed for a"
+    echo "moment (otherwise it overwrites the change when it exits)."
     ans="n"
-    if [[ $ASSUME_YES -eq 1 ]]; then ans="t"; else read -r -p "Zamknąć Steam i dodać skrót teraz? [t/N] " ans || true; fi
-    if [[ "$ans" =~ ^[TtYy] ]]; then
-      say "Zamykanie Steam…"
+    if [[ $ASSUME_YES -eq 1 ]]; then ans="y"; else read -r -p "Close Steam and add the shortcut now? [y/N] " ans || true; fi
+    if [[ "$ans" =~ ^[Yy] ]]; then
+      say "Closing Steam..."
       steam -shutdown >/dev/null 2>&1 || true
       for _ in $(seq 1 40); do
         pgrep -x steam >/dev/null 2>&1 || break
         sleep 1
       done
       if pgrep -x steam >/dev/null 2>&1; then
-        echo "Steam nadal działa – pomijam automatyczne dodanie."
+        echo "Steam is still running - skipping the automatic shortcut."
         ADD_STEAM=0
       fi
     else
@@ -86,18 +118,19 @@ if [[ $ADD_STEAM -eq 1 ]]; then
     fi
   fi
   if [[ $ADD_STEAM -eq 1 ]]; then
-    say "Dodawanie do biblioteki Steam"
-    "$BIN" --add-to-steam || echo "Nie udało się dodać skrótu automatycznie."
+    say "Adding to your Steam library (resolution $STEAM_RESOLUTION)"
+    "$BIN" --add-to-steam || echo "Could not add the shortcut automatically."
     if [[ $STEAM_WAS_RUNNING -eq 1 ]]; then
-      say "Uruchamianie Steam"
+      say "Starting Steam"
       (nohup steam >/dev/null 2>&1 &) || true
     fi
   else
     echo
-    echo "Dodaj ręcznie: Steam → Dodaj grę → Dodaj grę spoza Steam → zaznacz „DeckNxMods”."
+    echo "Add it by hand: Steam > Add a Game > Add a Non-Steam Game > tick \"DeckNxMods\"."
+    echo "Then set its launch options to:  DECKNXMODS_SIZE=$STEAM_RESOLUTION %command%"
   fi
 fi
 
 echo
-say "Gotowe! DeckNxMods znajdziesz w bibliotece Steam (kategoria: Gry spoza Steam)."
-echo "Odinstalowanie: $SRC/uninstall.sh"
+say "Done! Find DeckNxMods in your Steam library (category: Non-Steam Games)."
+echo "Uninstall: $SRC/uninstall.sh"

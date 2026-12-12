@@ -29,10 +29,9 @@ class App:
         pygame.display.init()
         pygame.font.init()
         pygame.joystick.init()
-        flags = pygame.SCALED
-        if not windowed and not headless:
-            flags |= pygame.FULLSCREEN
-        self.screen = pygame.display.set_mode((gfx.W, gfx.H), flags)
+        self.canvas = None
+        self.canvas_origin = (0, 0)
+        self._open_display(windowed, headless)
         pygame.display.set_caption(APP_NAME)
         self._set_icon()
         pygame.mouse.set_visible(False)
@@ -47,6 +46,7 @@ class App:
         self.client = NexusClient(self.settings.api_key)
         self.mods = ModManager(self.settings)
         self.images = gfx.ImageCache(lambda: self.client.session)
+        self.layout()
         self.inputs = InputMapper()
         self.games = []
         self.reload_games()
@@ -63,6 +63,47 @@ class App:
         from .ui.screens import HomeScreen
         self.push(HomeScreen(self))
         self._startup_scan()
+        self._startup_validate()
+
+    # ----------------------------------------------------------------- display
+    def _open_display(self, windowed: bool, headless: bool) -> None:
+        """Open a window at the real native resolution (no SCALED pixel-doubling or blurry upscaling)."""
+        pygame = self.pg
+        forced = os.environ.get("DECKNXMODS_SIZE", "")          # e.g. 1280x800 (set by the Steam shortcut)
+        size = (0, 0)
+        if "x" in forced:
+            try:
+                size = tuple(int(v) for v in forced.lower().split("x", 1))
+            except ValueError:
+                size = (0, 0)
+        if headless:
+            self.screen = pygame.display.set_mode(size if size != (0, 0) else (1280, 800))
+        elif windowed:
+            self.screen = pygame.display.set_mode(size if size != (0, 0) else (1280, 800), pygame.RESIZABLE)
+        else:
+            self.screen = pygame.display.set_mode(size, pygame.FULLSCREEN)   # (0, 0) = native desktop mode
+        self.layout()
+
+    def layout(self) -> None:
+        """Map the logical 1280x800 layout onto the real window: uniform scale, centred, native pixels."""
+        from .ui import gfx
+        pygame = self.pg
+        self.screen = pygame.display.get_surface() or self.screen
+        ww, wh = pygame.display.get_window_size()
+        sw, sh = self.screen.get_size()
+        if (ww, wh) != (sw, sh):          # high-DPI: draw into the real drawable
+            ww, wh = sw, sh
+        scale = min(ww / gfx.W, wh / gfx.H)
+        gfx.set_scale(scale)
+        cw, ch = min(ww, round(gfx.W * scale)), min(wh, round(gfx.H * scale))
+        ox, oy = (ww - cw) // 2, (wh - ch) // 2
+        self.canvas = self.screen.subsurface(pygame.Rect(ox, oy, cw, ch))
+        self.canvas_origin = (ox, oy)
+        self.images.clear_scaled() if hasattr(self, "images") else None
+
+    def to_logical(self, pos):
+        from .ui import gfx
+        return gfx.to_logical((pos[0] - self.canvas_origin[0], pos[1] - self.canvas_origin[1]))
 
     # ----------------------------------------------------------------- helpers
     def _set_icon(self) -> None:
@@ -97,9 +138,24 @@ class App:
 
         def done(found):
             if found:
-                self.toast("Wykryto istniejące mody: " + ", ".join(f"{n} ({c})" for n, c in found.items()), "info", 6)
+                self.toast("Found existing mods: " + ", ".join(f"{n} ({c})" for n, c in found.items()), "info", 6)
 
         run_async(self, work, done, lambda e: log.warning("startup scan failed: %s", e))
+
+    def _startup_validate(self) -> None:
+        """A key saved by install.sh has no account info yet - fetch it in the background."""
+        if not self.settings.api_key or self.settings.nexus_user:
+            return
+        from .ui.screens import run_async
+
+        def ok(info):
+            st = self.settings
+            st.nexus_user = info.get("name") or ""
+            st.nexus_premium = bool(info.get("is_premium"))
+            st.save()
+            log.register_identity(st.nexus_user)
+
+        run_async(self, self.client.validate, ok, lambda e: log.warning("startup key check failed: %s", e))
 
     def set_api_key(self, key: str) -> None:
         from .nexus import NexusClient
@@ -126,7 +182,7 @@ class App:
             more = f" (+{len(active) - 1})" if len(active) > 1 else ""
             return f"{t.status}{pct}: {t.name}{more}"
         if not self.inputs.has_pad:
-            return "Brak kontrolera – użyj dotyku lub klawiatury"
+            return "No controller - use touch or keyboard"
         return ""
 
     def open_url(self, url: str) -> None:
@@ -135,7 +191,7 @@ class App:
         try:
             subprocess.Popen(["xdg-open", target], env=config.clean_env(),
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self.toast("Otwieranie strony…", "info")
+            self.toast("Opening page...", "info")
         except OSError:
             self.toast(url, "warn", 8)
 
@@ -169,12 +225,12 @@ class App:
             from .ui.extra import FomodScreen, VariantScreen
             kind_cls = FomodScreen if task.prepared.kind == "fomod" else VariantScreen
             self.push(kind_cls(self, task))
-            self.toast(f"„{task.name}” wymaga wyboru wariantu", "info", 4)
+            self.toast(f"\"{task.name}\" needs a variant choice", "info", 4)
             return
         if kind == "done":
-            self.toast(f"Zainstalowano: {task.name}", "ok")
+            self.toast(f"Installed: {task.name}", "ok")
         else:
-            self.toast(f"Błąd: {task.name} – {task.error}", "error", 8)
+            self.toast(f"Error: {task.name} - {task.error}", "error", 8)
         for s in self.stack:
             fn = getattr(s, "on_task_done", None)
             if fn:
@@ -191,10 +247,10 @@ class App:
             return
         game = next((g for g in self.games if g.nexus_domain == link.domain), None)
         if game is None:
-            self.toast(f"Nieznana gra „{link.domain}” – dodaj ją w DeckNxMods.", "error", 8)
+            self.toast(f"Unknown game \"{link.domain}\" - add it in DeckNxMods.", "error", 8)
             return
         if not self.settings.api_key:
-            self.toast("Ustaw klucz API, aby pobierać przez nxm://", "error", 8)
+            self.toast("Set your API key to download through nxm://", "error", 8)
             return
 
         def fetch():
@@ -209,7 +265,7 @@ class App:
                                        file_name=f.get("name", ""), version=f.get("version", ""),
                                        thumbnail=mod.get("thumbnail", ""), nxm_key=link.key,
                                        nxm_expires=link.expires))
-            self.toast(f"Pobieranie z nxm://: {mod.get('name') or link.mod_id}", "info")
+            self.toast(f"Downloading from nxm://: {mod.get('name') or link.mod_id}", "info")
 
         from .ui.screens import run_async
         run_async(self, fetch, go, lambda e: go(({}, {})))
@@ -228,16 +284,19 @@ class App:
             for ev in pg.event.get():
                 if ev.type == pg.QUIT:
                     self.running = False
+                elif ev.type in (getattr(pg, "VIDEORESIZE", -1), getattr(pg, "WINDOWSIZECHANGED", -1),
+                                 getattr(pg, "WINDOWRESIZED", -1)):
+                    self.layout()
                 elif ev.type in (pg.MOUSEBUTTONDOWN, pg.MOUSEBUTTONUP, pg.MOUSEMOTION, pg.MOUSEWHEEL):
                     if ev.type == pg.MOUSEMOTION and not pg.mouse.get_visible() and not ev.buttons[0]:
                         if abs(ev.rel[0]) + abs(ev.rel[1]) > 2:
                             pg.mouse.set_visible(True)
                     if ev.type == pg.MOUSEBUTTONDOWN and ev.button == 1:
-                        top.pointer_down(ev.pos)
+                        top.pointer_down(self.to_logical(ev.pos))
                     elif ev.type == pg.MOUSEBUTTONUP and ev.button == 1:
-                        top.pointer_up(ev.pos)
+                        top.pointer_up(self.to_logical(ev.pos))
                     elif ev.type == pg.MOUSEMOTION and ev.buttons[0]:
-                        top.pointer_move(ev.pos)
+                        top.pointer_move(self.to_logical(ev.pos))
                     elif ev.type == pg.MOUSEWHEEL:
                         top.on_wheel(ev.y)
                 elif ev.type == pg.TEXTINPUT and self.inputs.text_mode:
@@ -273,6 +332,7 @@ class App:
                     self.handle_nxm(url)
             for s in self.stack:
                 s.update(dt)
+            self.stack[-1].fling_update(dt)
             self.draw(now)
             frame += 1
             if max_frames is not None and frame >= max_frames:
@@ -281,7 +341,8 @@ class App:
     def draw(self, now: float) -> None:
         from .ui import gfx
         pg = self.pg
-        surf = self.screen
+        self.screen.fill(gfx.BG)            # letterbox bars when the window is not 16:10
+        surf = self.canvas
         # draw the topmost opaque screen and every overlay above it
         start = len(self.stack) - 1
         while start > 0 and self.stack[start].overlay:
@@ -295,13 +356,13 @@ class App:
         for text, kind, _exp in reversed(self.toasts):
             col = {"ok": gfx.OK, "error": gfx.ERR, "warn": gfx.WARN}.get(kind, gfx.ACCENT)
             lines = gfx.wrap(text, 18, 500, max_lines=3)
-            h = 20 + 24 * len(lines)
+            h = 24 + 24 * len(lines)
             y -= h
             r = pg.Rect(gfx.W - 556, y, 532, h)
-            gfx.alpha_fill(surf, gfx.PANEL_HI, r, 245, 12)
-            pg.draw.rect(surf, col, (r.x, r.y + 8, 5, r.h - 16), border_radius=3)
+            gfx.card(surf, r, False, 12)
+            gfx.rrect(surf, col, (r.x + 1, r.y + 10, 5, r.h - 20), 3)
             for i, ln in enumerate(lines):
-                gfx.text(surf, ln, (r.x + 20, r.y + 10 + i * 24), 18)
+                gfx.text(surf, ln, (r.x + 22, r.y + 12 + i * 24), 18)
             y -= 8
         pg.display.flip()
 
@@ -359,12 +420,27 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--windowed", action="store_true", help="run in a window (development)")
     p.add_argument("--selftest", action="store_true", help="headless smoke test")
     p.add_argument("--add-to-steam", action="store_true", help="add a Non-Steam Game shortcut (close Steam first)")
+    p.add_argument("--set-api-key", action="store_true",
+                   help="read a Nexus Mods API key from stdin and save it to settings.json (used by install.sh)")
     p.add_argument("--export-art", metavar="DIR", help="write icon and Steam artwork PNGs to DIR")
     p.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
     args = p.parse_args(argv)
 
     if args.selftest:
         return _selftest()
+    if args.set_api_key:
+        key = (sys.stdin.read() if not sys.stdin.isatty() else input()).strip().split()
+        key = key[0] if key else ""
+        if len(key) < 20:
+            print("That does not look like a Nexus Mods API key - nothing was changed.")
+            return 1
+        config.ensure_dirs()
+        st = config.Settings.load()
+        st.api_key = key
+        st.nexus_user, st.nexus_premium, st.nexus_adult = "", False, None   # re-verified on first start
+        st.save()                                                          # chmod 600, other settings kept
+        print(f"API key saved to {config.SETTINGS_FILE}")
+        return 0
     if args.export_art:
         os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
         from . import art
@@ -377,9 +453,9 @@ def main(argv: list[str] | None = None) -> int:
         art_dir = os.path.join(config.DATA_DIR, "art")
         art.export_art(art_dir)
         exe = os.path.abspath(sys.executable if getattr(sys, "frozen", False) else sys.argv[0])
-        written = steam_shortcuts.add_shortcut(exe, art_dir)
+        written = steam_shortcuts.add_shortcut(exe, art_dir, launch_options=steam_shortcuts.DEFAULT_LAUNCH_OPTIONS)
         if not written:
-            print("Nie znaleziono katalogu userdata Steam – zaloguj się do Steam przynajmniej raz.")
+            print("Steam userdata folder not found - sign in to Steam at least once.")
             return 1
         for w in written:
             print("Zaktualizowano:", w)
@@ -389,10 +465,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.url and args.url.lower().startswith("nxm://"):
         nxm.enqueue(args.url)
         if not nxm.acquire_instance_lock():
-            print("DeckNxMods już działa – przekazano link nxm.")
+            print("DeckNxMods is already running - the nxm link was handed over.")
             return 0
     elif not nxm.acquire_instance_lock():
-        print("DeckNxMods już działa.")
+        print("DeckNxMods is already running.")
         return 0
 
     app = App(windowed=args.windowed)

@@ -97,6 +97,8 @@ LANGUAGES = ["", "English", "Polish", "German", "French", "Spanish", "Russian", 
              "Portuguese", "Chinese", "Japanese", "Korean"]
 BANDWIDTH_STEPS_KB = [0, 512, 1024, 2048, 5120, 10240, 20480]
 DISK_SAFETY_STEPS_GB = [0, 1, 2, 5, 10, 20]
+DOWNLOAD_AHEAD_STEPS = [1, 2, 3, 5]
+TOUCH_SPEEDS = [0.75, 1.0, 1.5, 2.0]
 ADULT_MODES = ["hide", "profile", "show"]
 DEFAULT_REPO = "NaxsiuTv/deck-nx-mods"
 
@@ -113,6 +115,9 @@ class Settings:
     extra_library_paths: list = field(default_factory=list)
     parallel_downloads: int = 2
     unpack_ahead: bool = True
+    download_ahead: int = 2                  # archives that may wait for unpacking before new downloads start
+    touch_speed: float = 1.0                 # touch-scroll multiplier
+    show_hints: bool = True                  # button hints in the footer
     mod_language: str = ""                   # "" = any
     bandwidth_kb: int = 0                    # 0 = unlimited (KiB/s)
     min_free_gb: int = 2                     # Disk Safety
@@ -142,6 +147,10 @@ class Settings:
                 if k in cls.__dataclass_fields__:
                     setattr(s, k, v)
         s.parallel_downloads = max(1, min(4, int(s.parallel_downloads or 1)))
+        if s.download_ahead not in DOWNLOAD_AHEAD_STEPS:
+            s.download_ahead = 2
+        if s.touch_speed not in TOUCH_SPEEDS:
+            s.touch_speed = 1.0
         if s.adult_mode not in ADULT_MODES:
             s.adult_mode = "hide"
         return s

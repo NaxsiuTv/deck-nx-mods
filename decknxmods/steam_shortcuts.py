@@ -72,6 +72,10 @@ def shortcut_id(exe: str, name: str) -> int:
     return zlib.crc32((exe + name).encode("utf-8")) | 0x80000000
 
 
+# Steam launch options for the shortcut: render at the Deck's native 1280x800.
+DEFAULT_LAUNCH_OPTIONS = "DECKNXMODS_SIZE=1280x800 %command%"
+
+
 def add_shortcut(exe_path: str, art_dir: str | None = None, name: str = APP_NAME,
                  launch_options: str = "") -> list[str]:
     """Add or update the shortcut for every Steam user. Returns the files written.

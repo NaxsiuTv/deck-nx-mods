@@ -114,7 +114,7 @@ def plan_layout(files: list[str], game: GameProfile, mod_folder: str) -> dict[st
                 rel = parts
             mapping[f] = "/".join([mod_path] + rel)
         if not mapping:
-            raise InstallError("Nie znaleziono plików do zainstalowania.")
+            raise InstallError("No installable files were found in the archive.")
         return mapping
 
     # subfolder mode: everything into <mod_path>/<mod_folder>/, dropping a shared wrapper dir.
@@ -127,7 +127,7 @@ def plan_layout(files: list[str], game: GameProfile, mod_folder: str) -> dict[st
             continue
         mapping[f] = "/".join([mod_path, mod_folder] + parts)
     if not mapping:
-        raise InstallError("Nie znaleziono plików do zainstalowania.")
+        raise InstallError("No installable files were found in the archive.")
     return mapping
 
 
@@ -219,8 +219,8 @@ class ModManager:
     def _game_root(self, game: GameProfile) -> str:
         root = game.game_dir(self.settings.extra_library_paths)
         if not root:
-            raise InstallError(f"Nie znaleziono folderu gry „{game.name}”. Zainstaluj grę w Steam "
-                               "lub ustaw ścieżkę ręcznie w edycji gry.")
+            raise InstallError(f"The folder of \"{game.name}\" was not found. Install the game in Steam "
+                               "or set its path manually in the game profile.")
         return root
 
     def mod_size(self, game: GameProfile, mod: InstalledMod) -> int:
@@ -246,7 +246,7 @@ class ModManager:
         tmp = tempfile.mkdtemp(prefix="extract-", dir=config.DATA_DIR)
         try:
             if progress:
-                progress("Rozpakowywanie…")
+                progress("Unpacking...")
             files = archives.extract(archive_path, tmp)
             files = [f for f in files if not _is_junk(f)]
             cfg_rel = fomod.find_fomod_config(files)
@@ -261,7 +261,7 @@ class ModManager:
                         wiz.auto()
                     return Prepared(tmp, files, "fomod", wizard=wiz, title=cfg.name)
                 except FOMOD_ERRORS as e:
-                    log.warning("FOMOD config unreadable (%s) – falling back to plain install", e)
+                    log.warning("FOMOD config unreadable (%s) - falling back to plain install", e)
             sizes = {}
             for f in files:
                 try:
@@ -290,12 +290,12 @@ class ModManager:
             selection = None
             if prepared.kind != "plain":
                 if progress:
-                    progress("Wybór wariantu…")
+                    progress("Choosing variant...")
                 selection = chooser(prepared) if chooser else prepared.default_selection()
                 if selection is None:
-                    raise InstallCancelled("Anulowano wybór wariantu.")
+                    raise InstallCancelled("Variant selection cancelled.")
                 if progress:
-                    progress("Przygotowywanie plików…")
+                    progress("Preparing files...")
             src_dir, files, options = prepared.materialize(selection)
             if existing:
                 self.uninstall(game, key)
@@ -323,7 +323,7 @@ class ModManager:
             mods.append(mod)
             self._save(game, mods)
         if progress:
-            progress("Kopiowanie do gry…")
+            progress("Copying to the game...")
         if was_enabled and not self.is_vanilla(game):
             self.enable(game, key, root=root)
         for old in replace_keys:
@@ -353,12 +353,12 @@ class ModManager:
             mods = self.list(game)
             mod = next((m for m in mods if m.key == key), None)
             if not mod:
-                raise InstallError("Mod nie jest zainstalowany.")
+                raise InstallError("The mod is not installed.")
             if mod.enabled and all(os.path.isfile(os.path.join(root, *r.split("/"))) for r in mod.files):
                 return
             stage = self.staging_dir(game, key)
             if not os.path.isdir(stage):
-                raise InstallError("Brak plików moda w magazynie – zainstaluj ponownie.")
+                raise InstallError("The mod files are missing from storage - install it again.")
             owners = self._owners(game, key)
             backups = []
             for rel in mod.files:
@@ -391,7 +391,7 @@ class ModManager:
             for rel in mod.files:
                 dst = os.path.join(root, *rel.split("/"))
                 st = os.path.join(stage, *rel.split("/"))
-                # adopted (external) mods have no staging copy yet – save the file before removing it
+                # adopted (external) mods have no staging copy yet - save the file before removing it
                 if not os.path.isfile(st) and os.path.isfile(dst):
                     os.makedirs(os.path.dirname(st), exist_ok=True)
                     shutil.copy2(dst, st)
@@ -525,7 +525,7 @@ class ModManager:
                         mtime = max(mtime, st.st_mtime)
                     except OSError:
                         pass
-                new.append(InstalledMod(key=key, name=ORDER_PREFIX.sub("", unit), file_name="dodany ręcznie",
+                new.append(InstalledMod(key=key, name=ORDER_PREFIX.sub("", unit), file_name="added manually",
                                         enabled=True, files=sorted(rels), external=True,
                                         installed_at=mtime or time.time(), size=size))
             if new:
@@ -562,7 +562,7 @@ class ModManager:
     def _apply_pak_order(self, game: GameProfile) -> str:
         root = game.game_dir(self.settings.extra_library_paths)
         if not root:
-            return "gra nie znaleziona"
+            return "game not found"
         mp = game.mod_path.strip("/")
         n = len(mp.split("/"))
         with self.lock:
@@ -597,7 +597,7 @@ class ModManager:
                                 os.path.realpath(os.path.join(base, *mp.split("/"))), os.path.realpath(base)})
                 m.files = new_files
             self._save(game, mods)
-        return "kolejność zastosowana"
+        return "order applied"
 
     def _w3_settings_path(self, game: GameProfile) -> str | None:
         root = game.game_dir(self.settings.extra_library_paths)
@@ -611,7 +611,7 @@ class ModManager:
     def _apply_w3_priorities(self, game: GameProfile) -> str:
         path = self._w3_settings_path(game)
         if not path:
-            return "uruchom grę raz (brak folderu Documents/The Witcher 3 w Proton)"
+            return "launch the game once (no Documents/The Witcher 3 folder in Proton)"
         mp = game.mod_path.strip("/")
         n = len(mp.split("/"))
         sections: dict[str, dict] = {}
