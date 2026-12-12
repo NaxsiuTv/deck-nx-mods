@@ -148,7 +148,7 @@ def test_extract_7z_and_zip_slip(tmp_path):
     (src / "a.pak").write_bytes(b"pak")
     arc = tmp_path / "m.7z"
     with py7zr.SevenZipFile(arc, "w") as z:
-        z.writeall(tmp_path / "src", arcname="")
+        z.writeall(src, arcname="Mod")
     assert archives.detect_format(str(arc)) == "7z"
     assert archives.extract(str(arc), str(tmp_path / "out")) == ["Mod/a.pak"]
 
