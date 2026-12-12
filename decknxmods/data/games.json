@@ -1,0 +1,29 @@
+{
+  "_comment": "Built-in game profiles. Add your own in ~/.config/DeckNxMods/games.json (same format) or from the in-app form.",
+  "games": [
+    {
+      "id": "stellarblade",
+      "name": "Stellar Blade",
+      "steam_appid": "3489700",
+      "nexus_domain": "stellarblade",
+      "mod_path": "SB/Content/Paks/~mods",
+      "install_mode": "subfolder",
+      "game_root_markers": ["SB"],
+      "strip_prefixes": ["~mods"],
+      "wrap_markers": [],
+      "steam_dir_names": ["StellarBlade", "Stellar Blade"]
+    },
+    {
+      "id": "witcher3",
+      "name": "The Witcher 3: Wild Hunt",
+      "steam_appid": "292030",
+      "nexus_domain": "witcher3",
+      "mod_path": "mods",
+      "install_mode": "root",
+      "game_root_markers": ["mods", "dlc", "bin"],
+      "strip_prefixes": [],
+      "wrap_markers": ["content"],
+      "steam_dir_names": ["The Witcher 3", "The Witcher 3 Wild Hunt"]
+    }
+  ]
+}

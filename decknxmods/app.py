@@ -1,0 +1,370 @@
+"""Application object, main loop and command line entry point."""
+from __future__ import annotations
+
+import argparse
+import os
+import queue
+import subprocess
+import sys
+import time
+import traceback
+
+from . import APP_NAME, __version__, config, nxm
+
+
+class App:
+    def __init__(self, windowed: bool = False, headless: bool = False):
+        import pygame
+
+        from .downloads import DownloadManager
+        from .modmanager import ModManager
+        from .nexus import NexusClient
+        from .ui import gfx
+        from .ui.input import InputMapper
+
+        self.pg = pygame
+        config.ensure_dirs()
+        os.environ.setdefault("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0")
+        pygame.display.init()
+        pygame.font.init()
+        pygame.joystick.init()
+        flags = pygame.SCALED
+        if not windowed and not headless:
+            flags |= pygame.FULLSCREEN
+        self.screen = pygame.display.set_mode((gfx.W, gfx.H), flags)
+        pygame.display.set_caption(APP_NAME)
+        self._set_icon()
+        pygame.mouse.set_visible(False)
+        try:
+            pygame.key.stop_text_input()
+        except Exception:  # noqa: BLE001
+            pass
+
+        self.settings = config.Settings.load()
+        self.client = NexusClient(self.settings.api_key)
+        self.mods = ModManager(self.settings)
+        self.images = gfx.ImageCache(lambda: self.client.session)
+        self.inputs = InputMapper()
+        self.games = []
+        self.reload_games()
+        self.stack = []
+        self.toasts: list[tuple[str, str, float]] = []
+        self._calls: "queue.Queue" = queue.Queue()
+        self.running = True
+        self.downloads = DownloadManager(lambda: self.client, self.mods, self.settings,
+                                         on_event=lambda kind, task: self.call_soon(
+                                             lambda: self._on_task_event(kind, task)))
+        self._nxm_poll = 0.0
+        self.errors = 0
+
+        from .ui.screens import HomeScreen
+        self.push(HomeScreen(self))
+
+    # ----------------------------------------------------------------- helpers
+    def _set_icon(self) -> None:
+        try:
+            from . import art
+            path = os.path.join(config.DATA_DIR, "art", "icon.png")
+            if not os.path.isfile(path):
+                art.export_art(os.path.dirname(path))
+            self.pg.display.set_icon(self.pg.image.load(path))
+        except Exception:  # noqa: BLE001 - cosmetic only
+            pass
+
+    def reload_games(self) -> None:
+        from .games import load_games
+        self.games = load_games()
+
+    def set_api_key(self, key: str) -> None:
+        from .nexus import NexusClient
+        self.settings.api_key = key
+        if not key:
+            self.settings.nexus_user = ""
+            self.settings.nexus_premium = False
+        self.settings.save()
+        self.client = NexusClient(key)
+
+    def call_soon(self, fn) -> None:
+        self._calls.put(fn)
+
+    def toast(self, text: str, kind: str = "info", seconds: float = 3.5) -> None:
+        self.toasts.append((text, kind, time.time() + seconds))
+        self.toasts = self.toasts[-4:]
+
+    def status_line(self) -> str:
+        active = [t for t in self.downloads.tasks if t.active]
+        if active:
+            t = active[0]
+            pct = f" {int(t.progress * 100)}%" if t.state == "downloading" and t.total_bytes else ""
+            more = f" (+{len(active) - 1})" if len(active) > 1 else ""
+            return f"{t.status}{pct}: {t.name}{more}"
+        if not self.inputs.has_pad:
+            return "Brak kontrolera – użyj dotyku lub klawiatury"
+        return ""
+
+    def open_url(self, url: str) -> None:
+        # Inside Steam (Gaming Mode) open it in the Steam overlay browser.
+        target = f"steam://openurl/{url}" if os.environ.get("SteamAppId") or os.environ.get("SteamGameId") else url
+        try:
+            subprocess.Popen(["xdg-open", target], env=config.clean_env(),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.toast("Otwieranie strony…", "info")
+        except OSError:
+            self.toast(url, "warn", 8)
+
+    # ------------------------------------------------------------- screen stack
+    def push(self, screen) -> None:
+        self.stack.append(screen)
+        self.inputs.reset()
+        screen.on_enter()
+
+    def pop(self, screen=None) -> None:
+        if screen is not None and screen in self.stack:
+            self.stack.remove(screen)
+        elif self.stack:
+            self.stack.pop()
+        self.inputs.reset()
+        if not self.stack:
+            self.running = False
+        else:
+            self.stack[-1].on_resume()
+
+    def pop_to_home(self) -> None:
+        while len(self.stack) > 1:
+            self.stack.pop()
+        self.stack[0].on_resume()
+
+    def quit(self) -> None:
+        self.running = False
+
+    def _on_task_event(self, kind: str, task) -> None:
+        if kind == "done":
+            self.toast(f"Zainstalowano: {task.name}", "ok")
+        else:
+            self.toast(f"Błąd: {task.name} – {task.error}", "error", 8)
+        for s in self.stack:
+            fn = getattr(s, "on_task_done", None)
+            if fn:
+                fn(task)
+
+    # ------------------------------------------------------------------- nxm
+    def handle_nxm(self, url: str) -> None:
+        from .downloads import Task
+        from .games import GameProfile
+        try:
+            link = nxm.parse(url)
+        except ValueError as e:
+            self.toast(str(e), "error")
+            return
+        game = next((g for g in self.games if g.nexus_domain == link.domain), None)
+        if game is None:
+            self.toast(f"Nieznana gra „{link.domain}” – dodaj ją w DeckNxMods.", "error", 8)
+            return
+        if not self.settings.api_key:
+            self.toast("Ustaw klucz API, aby pobierać przez nxm://", "error", 8)
+            return
+
+        def fetch():
+            mod = self.client.mod(link.domain, link.mod_id, quiet=True) or {}
+            files = {f["file_id"]: f for f in self.client.files(link.domain, link.mod_id)}
+            return mod, files.get(link.file_id, {})
+
+        def go(res):
+            mod, f = res
+            self.downloads.submit(Task(game=game, name=mod.get("name") or f"Mod {link.mod_id}",
+                                       mod_id=link.mod_id, file_id=link.file_id,
+                                       file_name=f.get("name", ""), version=f.get("version", ""),
+                                       thumbnail=mod.get("thumbnail", ""), nxm_key=link.key,
+                                       nxm_expires=link.expires))
+            self.toast(f"Pobieranie z nxm://: {mod.get('name') or link.mod_id}", "info")
+
+        from .ui.screens import run_async
+        run_async(self, fetch, go, lambda e: go(({}, {})))
+        _ = GameProfile  # keep import for type checkers
+
+    # ------------------------------------------------------------------- loop
+    def run(self, max_frames: int | None = None, script=None) -> None:
+        pg = self.pg
+        clock = pg.time.Clock()
+        t0 = time.time()
+        frame = 0
+        while self.running:
+            dt = clock.tick(60) / 1000.0
+            now = time.time() - t0
+            top = self.stack[-1]
+            for ev in pg.event.get():
+                if ev.type == pg.QUIT:
+                    self.running = False
+                elif ev.type in (pg.MOUSEBUTTONDOWN, pg.MOUSEBUTTONUP, pg.MOUSEMOTION, pg.MOUSEWHEEL):
+                    if ev.type == pg.MOUSEMOTION and not pg.mouse.get_visible() and not ev.buttons[0]:
+                        if abs(ev.rel[0]) + abs(ev.rel[1]) > 2:
+                            pg.mouse.set_visible(True)
+                    if ev.type == pg.MOUSEBUTTONDOWN and ev.button == 1:
+                        top.pointer_down(ev.pos)
+                    elif ev.type == pg.MOUSEBUTTONUP and ev.button == 1:
+                        top.pointer_up(ev.pos)
+                    elif ev.type == pg.MOUSEMOTION and ev.buttons[0]:
+                        top.pointer_move(ev.pos)
+                    elif ev.type == pg.MOUSEWHEEL:
+                        top.on_wheel(ev.y)
+                elif ev.type == pg.TEXTINPUT and self.inputs.text_mode:
+                    top.handle_text(ev.text)
+                else:
+                    if ev.type == pg.KEYDOWN and self.inputs.text_mode:
+                        top.handle_key(ev)
+                    for action in self.inputs.handle(ev):
+                        pg.mouse.set_visible(False)
+                        self.stack[-1].handle_action(action)
+                    if not self.running or not self.stack:
+                        break
+                top = self.stack[-1] if self.stack else top
+            if not self.running or not self.stack:
+                break
+            for action in self.inputs.update(dt):
+                self.stack[-1].handle_action(action)
+            if script:
+                script(self, frame)
+            while not self._calls.empty():
+                try:
+                    self._calls.get_nowait()()
+                except Exception:  # noqa: BLE001
+                    self.errors += 1
+                    traceback.print_exc()
+            if not self.stack:
+                break
+            self._nxm_poll -= dt
+            if self._nxm_poll <= 0:
+                self._nxm_poll = 1.0
+                for url in nxm.drain():
+                    self.handle_nxm(url)
+            for s in self.stack:
+                s.update(dt)
+            self.draw(now)
+            frame += 1
+            if max_frames is not None and frame >= max_frames:
+                break
+
+    def draw(self, now: float) -> None:
+        from .ui import gfx
+        pg = self.pg
+        surf = self.screen
+        # draw the topmost opaque screen and every overlay above it
+        start = len(self.stack) - 1
+        while start > 0 and self.stack[start].overlay:
+            start -= 1
+        for s in self.stack[start:]:
+            s.render(surf, now)
+        # toasts
+        tnow = time.time()
+        self.toasts = [t for t in self.toasts if t[2] > tnow]
+        y = gfx.HEADER_H + 12
+        for text, kind, _exp in self.toasts:
+            col = {"ok": gfx.OK, "error": gfx.ERR, "warn": gfx.WARN}.get(kind, gfx.ACCENT)
+            lines = gfx.wrap(text, 18, 440, max_lines=3)
+            h = 20 + 24 * len(lines)
+            r = pg.Rect(gfx.W - 500, y, 476, h)
+            gfx.alpha_fill(surf, gfx.PANEL, r, 240, 12)
+            pg.draw.rect(surf, col, (r.x, r.y + 8, 5, r.h - 16), border_radius=3)
+            for i, ln in enumerate(lines):
+                gfx.text(surf, ln, (r.x + 20, r.y + 10 + i * 24), 18)
+            y += h + 8
+        pg.display.flip()
+
+
+# ======================================================================= CLI
+def _selftest() -> int:
+    """Headless smoke test used by CI: build every screen and render a few frames."""
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+    from . import archives, games
+    from .ui import base, input as inp, screens
+
+    print(f"{APP_NAME} {__version__} selftest")
+    print("archive tools:", archives.external_tools())
+    gl = games.load_games()
+    assert {g.id for g in gl} >= {"stellarblade", "witcher3"}, "built-in profiles missing"
+    app = App(headless=True)
+    g = app.games[0]
+    sample = {"mod_id": 1, "name": "Test", "thumbnail": "", "downloads": 10, "endorsements": 2,
+              "author": "x", "adult": False}
+    builders = [
+        lambda: screens.SettingsScreen(app),
+        lambda: screens.GameFormScreen(app, g),
+        lambda: screens.GameFormScreen(app, None),
+        lambda: screens.DownloadsScreen(app),
+        lambda: screens.GameScreen(app, g),
+        lambda: screens.ModDetailScreen(app, g, sample),
+        lambda: base.KeyboardDialog(app, "Test", "abc", lambda v: None, secret=True),
+        lambda: base.MenuDialog(app, "Menu", [("A", None), ("B", None)], message="msg"),
+    ]
+    for b in builders:
+        s = b()
+        app.push(s)
+        for a in (inp.DOWN, inp.RIGHT, inp.UP, inp.LEFT, inp.RB, inp.LB):
+            s.handle_action(a)
+        app.run(max_frames=3)
+        if s in app.stack:
+            app.pop(s)
+    gs = screens.GameScreen(app, g)
+    app.push(gs)
+    for i in range(len(screens.TABS)):
+        gs.tab = i
+        gs.load()
+        app.run(max_frames=2)
+    assert app.errors == 0, f"{app.errors} UI callback error(s)"
+    print("selftest OK")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="DeckNxMods", description="Nexus Mods manager for Steam Deck")
+    p.add_argument("url", nargs="?", help="nxm:// link (from 'Mod Manager Download')")
+    p.add_argument("--windowed", action="store_true", help="run in a window (development)")
+    p.add_argument("--selftest", action="store_true", help="headless smoke test")
+    p.add_argument("--add-to-steam", action="store_true", help="add a Non-Steam Game shortcut (close Steam first)")
+    p.add_argument("--export-art", metavar="DIR", help="write icon and Steam artwork PNGs to DIR")
+    p.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
+    args = p.parse_args(argv)
+
+    if args.selftest:
+        return _selftest()
+    if args.export_art:
+        os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+        from . import art
+        for path in art.export_art(args.export_art).values():
+            print(path)
+        return 0
+    if args.add_to_steam:
+        os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+        from . import art, steam_shortcuts
+        art_dir = os.path.join(config.DATA_DIR, "art")
+        art.export_art(art_dir)
+        exe = os.path.abspath(sys.executable if getattr(sys, "frozen", False) else sys.argv[0])
+        written = steam_shortcuts.add_shortcut(exe, art_dir)
+        if not written:
+            print("Nie znaleziono katalogu userdata Steam – zaloguj się do Steam przynajmniej raz.")
+            return 1
+        for w in written:
+            print("Zaktualizowano:", w)
+        return 0
+
+    config.ensure_dirs()
+    if args.url and args.url.lower().startswith("nxm://"):
+        nxm.enqueue(args.url)
+        if not nxm.acquire_instance_lock():
+            print("DeckNxMods już działa – przekazano link nxm.")
+            return 0
+    elif not nxm.acquire_instance_lock():
+        print("DeckNxMods już działa.")
+        return 0
+
+    app = App(windowed=args.windowed)
+    try:
+        app.run()
+    finally:
+        app.pg.quit()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
