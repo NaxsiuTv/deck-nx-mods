@@ -1,0 +1,251 @@
+"""Health & Fixes: conflicts, missing requirements, folder-structure and permission problems."""
+from __future__ import annotations
+
+import os
+import shutil
+import stat
+from dataclasses import dataclass, field
+
+from . import log
+from .games import GameProfile
+from .modmanager import ORDER_PREFIX, InstalledMod, ModManager, _prune_empty_dirs
+
+
+@dataclass
+class Issue:
+    id: str
+    severity: str            # error | warn | info
+    title: str
+    detail: str = ""
+    fix: str = ""            # name of an automatic fix ("" = none)
+    data: dict = field(default_factory=dict)
+
+
+def conflicts(manager: ModManager, game: GameProfile) -> dict[str, list[str]]:
+    """Files / scripts shipped by more than one enabled mod -> {key: [mod names in load order]}."""
+    mp = game.mod_path.strip("/")
+    n = len(mp.split("/"))
+    seen: dict[str, list[str]] = {}
+    for m in manager.list(game):
+        if not m.enabled:
+            continue
+        keys = set()
+        for f in m.files:
+            parts = f.split("/")
+            if f.startswith(mp + "/") and len(parts) > n + 1:
+                k = "/".join(parts[n + 1:])          # path inside the mod folder
+            elif f.startswith(mp + "/") and len(parts) == n + 1:
+                k = ORDER_PREFIX.sub("", parts[n])   # loose file in the mods folder
+            else:
+                k = f                                # game-root file or loose file
+            keys.add(k.lower())
+        for k in keys:
+            seen.setdefault(k, []).append(m.name)
+    return {k: v for k, v in seen.items() if len(v) > 1}
+
+
+def _writable_problems(path: str, limit: int = 200) -> list[str]:
+    bad = []
+    for r, dirs, files in os.walk(path):
+        for name in dirs + files:
+            p = os.path.join(r, name)
+            if not os.path.islink(p) and not os.access(p, os.W_OK):
+                bad.append(p)
+                if len(bad) >= limit:
+                    return bad
+    return bad
+
+
+def _nested_dir(md: str, game: GameProfile) -> str | None:
+    last = game.mod_path.strip("/").split("/")[-1]
+    nested = os.path.join(md, last)
+    return nested if os.path.isdir(nested) and not os.path.islink(nested) else None
+
+
+def scan(manager: ModManager, game: GameProfile) -> list[Issue]:
+    issues: list[Issue] = []
+    extra = manager.settings.extra_library_paths
+    root = game.game_dir(extra)
+    if not root:
+        issues.append(Issue("no_game", "error", "Nie znaleziono folderu gry",
+                            "Zainstaluj grę w Steam, sprawdź AppID lub ustaw ścieżkę w profilu gry."))
+        return issues
+    md = os.path.join(root, *game.mod_path.strip("/").split("/"))
+    mods = manager.list(game)
+    if manager.is_vanilla(game):
+        issues.append(Issue("vanilla", "info", "Tryb Vanilla jest aktywny",
+                            "Wszystkie mody są tymczasowo wyłączone.", fix="restore_vanilla"))
+    if not os.path.isdir(md):
+        issues.append(Issue("mods_dir", "warn", "Brak folderu modów",
+                            md, fix="make_mods_dir", data={"path": md}))
+    else:
+        nested = _nested_dir(md, game)
+        if nested:
+            issues.append(Issue("nested", "warn", "Zagnieżdżony folder modów",
+                                f"{nested}\nPliki w nim nie zostaną wczytane przez grę.", fix="flatten",
+                                data={"path": nested}))
+        bad = _writable_problems(md)
+        if bad:
+            issues.append(Issue("perm", "warn", f"Brak uprawnień zapisu ({len(bad)} plików/folderów)",
+                                "\n".join(bad[:3]), fix="chmod", data={"path": md}))
+        empties = [r for r, d, f in os.walk(md) if r != md and not d and not f]
+        if empties:
+            issues.append(Issue("empty", "info", f"Puste foldery w folderze modów ({len(empties)})",
+                                "\n".join(empties[:3]), fix="rm_empty", data={"path": md}))
+    # enabled mods whose files vanished / disabled mods whose files linger
+    owners_enabled = {f for m in mods if m.enabled for f in m.files}
+    for m in mods:
+        if m.enabled:
+            missing = [f for f in m.files if not os.path.isfile(os.path.join(root, *f.split("/")))]
+            if missing:
+                staged = os.path.isdir(manager.staging_dir(game, m.key))
+                issues.append(Issue(f"missing:{m.key}", "error", f"{m.name}: brakuje {len(missing)} plików w grze",
+                                    missing[0], fix="redeploy" if staged else "",
+                                    data={"key": m.key}))
+        else:
+            stale = [f for f in m.files if f not in owners_enabled
+                     and os.path.isfile(os.path.join(root, *f.split("/")))]
+            if stale and os.path.isdir(manager.staging_dir(game, m.key)):
+                issues.append(Issue(f"stale:{m.key}", "warn", f"{m.name}: wyłączony, ale pliki leżą w grze",
+                                    stale[0], fix="remove_stale", data={"key": m.key, "files": stale}))
+    # hand-installed
+    unmanaged = _count_unmanaged(manager, game, root, md, mods)
+    if unmanaged:
+        issues.append(Issue("unmanaged", "info", f"Niezarejestrowane mody w folderze gry ({unmanaged})",
+                            "Dodaj je do menedżera, aby móc je włączać i wyłączać.", fix="adopt"))
+    # conflicts
+    cf = conflicts(manager, game)
+    if cf:
+        by_pair: dict[tuple, int] = {}
+        for names in cf.values():
+            by_pair[tuple(names)] = by_pair.get(tuple(names), 0) + 1
+        for names, count in sorted(by_pair.items(), key=lambda kv: -kv[1])[:12]:
+            example = next(k for k, v in cf.items() if tuple(v) == names)
+            issues.append(Issue("conflict:" + "|".join(names), "warn",
+                                f"Konflikt: {' ↔ '.join(names)}", f"{count} wspólnych plików, np. {example}\n"
+                                "Wygrywa mod późniejszy w zakładce Kolejność.", data={"mods": list(names)}))
+    return issues
+
+
+def _count_unmanaged(manager, game, root, md, mods) -> int:
+    if not os.path.isdir(md):
+        return 0
+    managed = {f for m in mods for f in m.files}
+    units = set()
+    for dirpath, dirs, files in os.walk(md):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for fn in files:
+            if fn.startswith("."):
+                continue
+            full = os.path.join(dirpath, fn)
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
+            if rel not in managed and not os.path.islink(full):
+                parts = os.path.relpath(full, md).replace(os.sep, "/").split("/")
+                units.add(parts[0] if len(parts) > 1 else os.path.splitext(parts[0])[0])
+    return len(units)
+
+
+def requirement_issues(manager: ModManager, game: GameProfile, reqs: dict[int, list[dict]],
+                       game_id: int | None) -> list[Issue]:
+    """Missing Nexus requirements: required mods that are not installed (by Nexus mod id)."""
+    mods = manager.list(game)
+    have = {m.mod_id for m in mods if m.mod_id}
+    names = {m.mod_id: m.name for m in mods if m.mod_id}
+    out = []
+    for mod_id, rl in reqs.items():
+        for r in rl:
+            if r["external"] or not r["mod_id"] or (game_id and r.get("game_id") not in (None, game_id)):
+                continue
+            if r["mod_id"] in have:
+                continue
+            out.append(Issue(f"req:{mod_id}:{r['mod_id']}", "warn",
+                             f"{names.get(mod_id, mod_id)} wymaga: {r['name'] or r['mod_id']}",
+                             (r["notes"] + "\n" if r["notes"] else "") + "Nie jest zainstalowany (A – otwórz stronę).",
+                             data={"url": r["url"], "mod_id": r["mod_id"]}))
+    return out
+
+
+# ------------------------------------------------------------------- fixes
+def apply_fix(manager: ModManager, game: GameProfile, issue: Issue) -> str:
+    fx, d = issue.fix, issue.data
+    if fx == "make_mods_dir":
+        os.makedirs(d["path"], exist_ok=True)
+        return "Utworzono folder modów"
+    if fx == "flatten":
+        nested = d["path"]
+        parent = os.path.dirname(nested)
+        moved = 0
+        for name in os.listdir(nested):
+            dst = os.path.join(parent, name)
+            if os.path.exists(dst):
+                continue
+            shutil.move(os.path.join(nested, name), dst)
+            moved += 1
+        try:
+            os.rmdir(nested)
+        except OSError:
+            pass
+        manager.scan_unmanaged(game)
+        return f"Przeniesiono {moved} elementów o poziom wyżej"
+    if fx == "chmod":
+        n = 0
+        for r, dirs, files in os.walk(d["path"]):
+            for name in dirs + files:
+                p = os.path.join(r, name)
+                if os.path.islink(p):
+                    continue
+                try:
+                    mode = os.stat(p).st_mode
+                    want = mode | stat.S_IRUSR | stat.S_IWUSR | (stat.S_IXUSR if os.path.isdir(p) else 0)
+                    if want != mode:
+                        os.chmod(p, want)
+                        n += 1
+                except OSError:
+                    pass
+        return f"Poprawiono uprawnienia ({n})"
+    if fx == "rm_empty":
+        n = 0
+        for r, dirs, files in sorted(os.walk(d["path"]), key=lambda t: -len(t[0])):
+            if r != d["path"] and not os.listdir(r):
+                os.rmdir(r)
+                n += 1
+        return f"Usunięto puste foldery ({n})"
+    if fx == "redeploy":
+        mod = manager.get(game, d["key"])
+        if mod:
+            with manager.lock:
+                mods = manager.list(game)
+                for m in mods:
+                    if m.key == d["key"]:
+                        m.enabled = False
+                manager._save(game, mods)
+                manager.enable(game, d["key"])
+        return "Pliki moda przywrócone do gry"
+    if fx == "remove_stale":
+        root = manager._game_root(game)
+        mp = os.path.join(root, *game.mod_path.strip("/").split("/"))
+        for f in d["files"]:
+            try:
+                os.unlink(os.path.join(root, *f.split("/")))
+            except OSError:
+                pass
+            _prune_empty_dirs(os.path.dirname(os.path.join(root, *f.split("/"))),
+                              {os.path.realpath(mp), os.path.realpath(root)})
+        return "Usunięto pozostałe pliki wyłączonego moda"
+    if fx == "adopt":
+        return f"Dodano {len(manager.scan_unmanaged(game))} modów"
+    if fx == "restore_vanilla":
+        return f"Przywrócono {manager.restore_mods(game)} modów"
+    return ""
+
+
+def fix_all(manager: ModManager, game: GameProfile, issues: list[Issue]) -> list[str]:
+    out = []
+    for i in issues:
+        if i.fix:
+            try:
+                out.append(apply_fix(manager, game, i))
+            except Exception as e:  # noqa: BLE001
+                log.error("Fix %s failed: %s", i.fix, e)
+                out.append(f"{i.fix}: {e}")
+    return out

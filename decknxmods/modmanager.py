@@ -1,9 +1,10 @@
-"""Installing, enabling/disabling and removing mods.
+"""Installing, enabling/disabling, ordering and removing mods.
 
-Every installed mod lives in a *staging* folder laid out relative to the game root
+Every installed mod keeps a *staging* copy laid out relative to the game root
 (e.g. ``SB/Content/Paks/~mods/MyMod/x.pak``). Enabling copies those files into the game,
 disabling removes exactly the files we deployed (restoring any original file we
-overwrote), deleting also removes the staging copy.
+overwrote); deleting also removes the staging copy.  Mods found in the game folder that
+were put there by hand are adopted as *external* mods and are managed the same way.
 """
 from __future__ import annotations
 
@@ -13,17 +14,24 @@ import shutil
 import tempfile
 import threading
 import time
+import xml.etree.ElementTree as _ET
 from dataclasses import asdict, dataclass, field
 
-from . import archives, config
+from . import archives, config, fomod, log
 from .games import GameProfile
 
 JUNK_EXT = (".txt", ".md", ".url", ".html", ".htm", ".pdf", ".jpg", ".jpeg", ".png", ".webp",
             ".gif", ".bmp", ".nfo", ".rtf", ".doc", ".docx")
 JUNK_NAMES = ("__macosx", ".ds_store", "thumbs.db", "desktop.ini")
+ORDER_PREFIX = re.compile(r"^\d{3}_")
+FOMOD_ERRORS = (_ET.ParseError, ValueError, OSError, KeyError, IndexError)
 
 
 class InstallError(Exception):
+    pass
+
+
+class InstallCancelled(InstallError):
     pass
 
 
@@ -41,6 +49,9 @@ class InstalledMod:
     files: list = field(default_factory=list)          # posix paths relative to game root
     backups: list = field(default_factory=list)        # files we overwrote (relative paths)
     installed_at: float = 0.0
+    external: bool = False                             # found in the game folder, not installed by us
+    options: list = field(default_factory=list)        # chosen FOMOD options / variants
+    size: int = 0
 
     @classmethod
     def from_dict(cls, d: dict) -> "InstalledMod":
@@ -61,10 +72,7 @@ def _ci_index(parts: list[str], names: list[str], max_depth: int = 4) -> int:
 
 
 def _is_junk(rel: str) -> bool:
-    parts = rel.lower().split("/")
-    if any(p in JUNK_NAMES for p in parts):
-        return True
-    return False
+    return any(p in JUNK_NAMES for p in rel.lower().split("/"))
 
 
 def plan_layout(files: list[str], game: GameProfile, mod_folder: str) -> dict[str, str]:
@@ -123,6 +131,37 @@ def plan_layout(files: list[str], game: GameProfile, mod_folder: str) -> dict[st
     return mapping
 
 
+@dataclass
+class Prepared:
+    """An extracted archive waiting for (optional) variant selection."""
+    tmp: str
+    files: list
+    kind: str = "plain"                 # plain | fomod | variants
+    wizard: "fomod.FomodWizard | None" = None
+    variants: "fomod.VariantSet | None" = None
+    title: str = ""
+    _extra: list = field(default_factory=list)
+
+    def default_selection(self):
+        if self.kind == "fomod":
+            return self.wizard.auto()
+        if self.kind == "variants":
+            return fomod.VariantSelection(self.tmp, self.variants)
+        return None
+
+    def materialize(self, selection) -> tuple[str, list[str], list[str]]:
+        if self.kind == "plain" or selection is None:
+            return self.tmp, self.files, []
+        out = tempfile.mkdtemp(prefix="resolved-", dir=config.DATA_DIR)
+        self._extra.append(out)
+        options = selection.apply(out)
+        return out, archives.list_files(out), options
+
+    def cleanup(self) -> None:
+        for d in [self.tmp] + self._extra:
+            shutil.rmtree(d, ignore_errors=True)
+
+
 class ModManager:
     """Per-game registry of installed mods (thread-safe)."""
 
@@ -135,27 +174,41 @@ class ModManager:
     def _registry_path(self, game: GameProfile) -> str:
         return os.path.join(config.INSTALLED_DIR, f"{game.id}.json")
 
-    def list(self, game: GameProfile) -> list[InstalledMod]:
+    def _raw(self, game: GameProfile) -> dict:
         path = self._registry_path(game)
         try:
             mtime = os.stat(path).st_mtime_ns
         except OSError:
-            return []
+            return {"mods": []}
         cached = self._cache.get(path)
         if cached and cached[0] == mtime:
-            raw = cached[1]
-        else:
-            raw = config.read_json(path, {"mods": []})
-            self._cache[path] = (mtime, raw)
-        return [InstalledMod.from_dict(dict(m)) for m in raw.get("mods", []) if isinstance(m, dict)]
+            return cached[1]
+        raw = config.read_json(path, {"mods": []})
+        if not isinstance(raw, dict):
+            raw = {"mods": []}
+        self._cache[path] = (mtime, raw)
+        return raw
 
-    def _save(self, game: GameProfile, mods: list[InstalledMod]) -> None:
+    def list(self, game: GameProfile) -> list[InstalledMod]:
+        raw = self._raw(game)
+        mods = [InstalledMod.from_dict(dict(m)) for m in raw.get("mods", []) if isinstance(m, dict)]
+        order = {k: i for i, k in enumerate(raw.get("order", []))}
+        mods.sort(key=lambda m: (order.get(m.key, 10 ** 6), m.installed_at))
+        return mods
+
+    def _save(self, game: GameProfile, mods: list[InstalledMod], vanilla=None) -> None:
         path = self._registry_path(game)
+        raw = self._raw(game)
+        data = {"mods": [asdict(m) for m in mods], "order": [m.key for m in mods],
+                "vanilla": raw.get("vanilla", []) if vanilla is None else vanilla}
         self._cache.pop(path, None)
-        config.atomic_write_json(path, {"mods": [asdict(m) for m in mods]})
+        config.atomic_write_json(path, data)
 
     def find(self, game: GameProfile, mod_id: int) -> list[InstalledMod]:
         return [m for m in self.list(game) if mod_id and m.mod_id == mod_id]
+
+    def get(self, game: GameProfile, key: str) -> InstalledMod | None:
+        return next((m for m in self.list(game) if m.key == key), None)
 
     def staging_dir(self, game: GameProfile, key: str) -> str:
         return os.path.join(config.STAGING_DIR, game.id, key)
@@ -170,52 +223,120 @@ class ModManager:
                                "lub ustaw ścieżkę ręcznie w edycji gry.")
         return root
 
-    # --------------------------------------------------------------- install
-    def install_archive(self, game: GameProfile, archive_path: str, name: str, mod_id: int = 0,
-                        file_id: int = 0, file_name: str = "", version: str = "",
-                        thumbnail: str = "", progress=None) -> InstalledMod:
-        root = self._game_root(game)
-        base = slug(name)
-        key = f"{mod_id}-{file_id}" if mod_id else f"local-{slug(os.path.basename(archive_path), 40)}"
-        with self.lock:
-            existing = [m for m in self.list(game) if m.key == key]
-        if existing:  # reinstall / update of the same file
-            self.uninstall(game, existing[0].key)
+    def mod_size(self, game: GameProfile, mod: InstalledMod) -> int:
+        if mod.size:
+            return mod.size
+        total = 0
+        stage = self.staging_dir(game, mod.key)
+        root = game.game_dir(self.settings.extra_library_paths)
+        for rel in mod.files:
+            for base in (stage, root):
+                if not base:
+                    continue
+                try:
+                    total += os.path.getsize(os.path.join(base, *rel.split("/")))
+                    break
+                except OSError:
+                    continue
+        return total
 
+    # --------------------------------------------------------------- install
+    def prepare(self, game: GameProfile, archive_path: str, progress=None) -> Prepared:
+        os.makedirs(config.DATA_DIR, exist_ok=True)
         tmp = tempfile.mkdtemp(prefix="extract-", dir=config.DATA_DIR)
         try:
             if progress:
                 progress("Rozpakowywanie…")
             files = archives.extract(archive_path, tmp)
+            files = [f for f in files if not _is_junk(f)]
+            cfg_rel = fomod.find_fomod_config(files)
+            if cfg_rel:
+                try:
+                    cfg = fomod.parse_fomod(tmp, cfg_rel)
+                    parent = os.path.dirname(os.path.dirname(cfg_rel))
+                    base = os.path.join(tmp, *parent.split("/")) if parent else tmp
+                    root = game.game_dir(self.settings.extra_library_paths)
+                    wiz = fomod.FomodWizard(cfg, base, root)
+                    if not cfg.steps:                      # only required/conditional files
+                        wiz.auto()
+                    return Prepared(tmp, files, "fomod", wizard=wiz, title=cfg.name)
+                except FOMOD_ERRORS as e:
+                    log.warning("FOMOD config unreadable (%s) – falling back to plain install", e)
+            sizes = {}
+            for f in files:
+                try:
+                    sizes[f] = os.path.getsize(os.path.join(tmp, *f.split("/")))
+                except OSError:
+                    pass
+            vs = fomod.detect_variants(files, game, sizes)
+            if vs:
+                return Prepared(tmp, files, "variants", variants=vs)
+            return Prepared(tmp, files, "plain")
+        except BaseException:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
+
+    def install_archive(self, game: GameProfile, archive_path: str, name: str, mod_id: int = 0,
+                        file_id: int = 0, file_name: str = "", version: str = "",
+                        thumbnail: str = "", progress=None, chooser=None,
+                        replace_keys: tuple = ()) -> InstalledMod:
+        root = self._game_root(game)
+        base = slug(name)
+        key = f"{mod_id}-{file_id}" if mod_id else f"local-{slug(os.path.basename(archive_path), 40)}"
+        existing = self.get(game, key)
+        was_enabled = existing.enabled if existing else True
+        prepared = self.prepare(game, archive_path, progress)
+        try:
+            selection = None
+            if prepared.kind != "plain":
+                if progress:
+                    progress("Wybór wariantu…")
+                selection = chooser(prepared) if chooser else prepared.default_selection()
+                if selection is None:
+                    raise InstallCancelled("Anulowano wybór wariantu.")
+                if progress:
+                    progress("Przygotowywanie plików…")
+            src_dir, files, options = prepared.materialize(selection)
+            if existing:
+                self.uninstall(game, key)
             mapping = plan_layout(files, game, base)
             stage = self.staging_dir(game, key)
             if os.path.isdir(stage):
                 shutil.rmtree(stage)
+            size = 0
             for src_rel, dst_rel in mapping.items():
-                src = os.path.join(tmp, *src_rel.split("/"))
+                src = os.path.join(src_dir, *src_rel.split("/"))
                 dst = os.path.join(stage, *dst_rel.split("/"))
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
+                size += os.path.getsize(src)
                 shutil.move(src, dst)
         finally:
-            shutil.rmtree(tmp, ignore_errors=True)
+            prepared.cleanup()
 
         mod = InstalledMod(key=key, name=name, mod_id=mod_id, file_id=file_id,
                            file_name=file_name, version=version,
                            archive=archive_path, thumbnail=thumbnail, enabled=False,
-                           files=sorted(mapping.values()), installed_at=time.time())
+                           files=sorted(mapping.values()), installed_at=time.time(),
+                           options=options, size=size)
         with self.lock:
             mods = [m for m in self.list(game) if m.key != key]
             mods.append(mod)
             self._save(game, mods)
         if progress:
             progress("Kopiowanie do gry…")
-        self.enable(game, key, root=root)
+        if was_enabled and not self.is_vanilla(game):
+            self.enable(game, key, root=root)
+        for old in replace_keys:
+            if old != key:
+                self.uninstall(game, old)
+        self.apply_order(game)
+        log.info("Installed %s (%s) for %s: %d files, options=%s", name, key, game.id, len(mod.files), options)
         if not self.settings.keep_archives and archive_path.startswith(self.settings.downloads):
             try:
                 os.unlink(archive_path)
             except OSError:
                 pass
-        return next(m for m in self.list(game) if m.key == key)
+        return self.get(game, key)
 
     # --------------------------------------------------------- enable/disable
     def _owners(self, game: GameProfile, exclude: str) -> dict[str, str]:
@@ -246,7 +367,6 @@ class ModManager:
                 if not os.path.isfile(src):
                     continue
                 if os.path.exists(dst) and rel not in owners:
-                    # Original game file (not from another mod) -> back it up once.
                     bak = os.path.join(self._backup_dir(game, key), *rel.split("/"))
                     if not os.path.exists(bak):
                         os.makedirs(os.path.dirname(bak), exist_ok=True)
@@ -266,11 +386,16 @@ class ModManager:
             if not mod:
                 return
             owners = self._owners(game, key)
+            stage = self.staging_dir(game, key)
             mods_root = os.path.join(root, *game.mod_path.strip("/").split("/"))
             for rel in mod.files:
                 dst = os.path.join(root, *rel.split("/"))
+                st = os.path.join(stage, *rel.split("/"))
+                # adopted (external) mods have no staging copy yet – save the file before removing it
+                if not os.path.isfile(st) and os.path.isfile(dst):
+                    os.makedirs(os.path.dirname(st), exist_ok=True)
+                    shutil.copy2(dst, st)
                 if rel in owners:
-                    # Another enabled mod also ships this file -> redeploy its copy.
                     other = os.path.join(self.staging_dir(game, owners[rel]), *rel.split("/"))
                     if os.path.isfile(other):
                         shutil.copy2(other, dst)
@@ -290,17 +415,241 @@ class ModManager:
 
     def set_enabled(self, game: GameProfile, key: str, enabled: bool) -> None:
         (self.enable if enabled else self.disable)(game, key)
+        self.apply_order(game)
 
     def uninstall(self, game: GameProfile, key: str) -> None:
         with self.lock:
-            mod = next((m for m in self.list(game) if m.key == key), None)
+            mod = self.get(game, key)
             if not mod:
                 return
             if mod.enabled:
                 self.disable(game, key)
             shutil.rmtree(self.staging_dir(game, key), ignore_errors=True)
             shutil.rmtree(self._backup_dir(game, key), ignore_errors=True)
-            self._save(game, [m for m in self.list(game) if m.key != key])
+            vanilla = [k for k in self._raw(game).get("vanilla", []) if k != key]
+            self._save(game, [m for m in self.list(game) if m.key != key], vanilla)
+        log.info("Uninstalled %s from %s", key, game.id)
+
+    # ----------------------------------------------------- vanilla / reset
+    def is_vanilla(self, game: GameProfile) -> bool:
+        return bool(self._raw(game).get("vanilla"))
+
+    def play_vanilla(self, game: GameProfile) -> int:
+        """Temporarily disable every enabled mod (nothing is deleted)."""
+        with self.lock:
+            keys = [m.key for m in self.list(game) if m.enabled]
+            for k in keys:
+                self.disable(game, k)
+            self._save(game, self.list(game), keys or ["-"])
+        log.info("Vanilla mode on for %s (%d mods disabled)", game.id, len(keys))
+        return len(keys)
+
+    def restore_mods(self, game: GameProfile) -> int:
+        with self.lock:
+            keys = [k for k in self._raw(game).get("vanilla", []) if k != "-"]
+            self._save(game, self.list(game), [])
+            n = 0
+            for k in keys:
+                if self.get(game, k):
+                    self.enable(game, k)
+                    n += 1
+            self.apply_order(game)
+        log.info("Vanilla mode off for %s (%d mods restored)", game.id, n)
+        return n
+
+    def reset_modding(self, game: GameProfile) -> int:
+        """Remove every mod (managed and hand-installed) and wipe the mods folder."""
+        with self.lock:
+            self.scan_unmanaged(game)
+            mods = self.list(game)
+            for m in mods:
+                self.uninstall(game, m.key)
+            md = game.mods_dir(self.settings.extra_library_paths)
+            if md and os.path.isdir(md):
+                for n in os.listdir(md):
+                    p = os.path.join(md, n)
+                    if os.path.isdir(p) and not os.path.islink(p):
+                        shutil.rmtree(p, ignore_errors=True)
+                    else:
+                        try:
+                            os.unlink(p)
+                        except OSError:
+                            pass
+            shutil.rmtree(os.path.join(config.STAGING_DIR, game.id), ignore_errors=True)
+            shutil.rmtree(os.path.join(config.BACKUP_DIR, game.id), ignore_errors=True)
+            self._save(game, [], [])
+        log.warning("Reset modding for %s (%d mods removed)", game.id, len(mods))
+        return len(mods)
+
+    # ------------------------------------------------- hand-installed mods
+    def scan_unmanaged(self, game: GameProfile) -> list[InstalledMod]:
+        """Adopt mods that were dropped into the game's mods folder by hand / other tools."""
+        root = game.game_dir(self.settings.extra_library_paths)
+        if not root:
+            return []
+        md = os.path.join(root, *game.mod_path.strip("/").split("/"))
+        if not os.path.isdir(md):
+            return []
+        with self.lock:
+            mods = self.list(game)
+            managed = {f for m in mods for f in m.files}
+            units: dict[str, list[str]] = {}
+            for dirpath, dirs, files in os.walk(md):
+                dirs[:] = [d for d in dirs if not d.startswith(".")]
+                for fn in files:
+                    if fn.startswith(".") or fn.lower() in JUNK_NAMES or fn.endswith(".part"):
+                        continue
+                    full = os.path.join(dirpath, fn)
+                    if os.path.islink(full):
+                        continue
+                    rel = os.path.relpath(full, root).replace(os.sep, "/")
+                    if rel in managed:
+                        continue
+                    parts = os.path.relpath(full, md).replace(os.sep, "/").split("/")
+                    unit = parts[0] if len(parts) > 1 else os.path.splitext(parts[0])[0]
+                    units.setdefault(unit, []).append(rel)
+            taken = {m.key for m in mods}
+            new = []
+            for unit, rels in sorted(units.items()):
+                key = f"ext-{slug(unit, 40)}"
+                n = 2
+                while key in taken:
+                    key = f"ext-{slug(unit, 40)}-{n}"
+                    n += 1
+                taken.add(key)
+                size, mtime = 0, 0.0
+                for r in rels:
+                    try:
+                        st = os.stat(os.path.join(root, *r.split("/")))
+                        size += st.st_size
+                        mtime = max(mtime, st.st_mtime)
+                    except OSError:
+                        pass
+                new.append(InstalledMod(key=key, name=ORDER_PREFIX.sub("", unit), file_name="dodany ręcznie",
+                                        enabled=True, files=sorted(rels), external=True,
+                                        installed_at=mtime or time.time(), size=size))
+            if new:
+                self._save(game, mods + new)
+                log.info("Adopted %d hand-installed mods for %s", len(new), game.id)
+            return new
+
+    # --------------------------------------------------------------- order
+    @staticmethod
+    def orderable(game: GameProfile) -> bool:
+        return game.load_order in ("witcher3", "pak_prefix")
+
+    def move(self, game: GameProfile, key: str, delta: int) -> int:
+        with self.lock:
+            mods = self.list(game)
+            i = next((k for k, m in enumerate(mods) if m.key == key), None)
+            if i is None:
+                return -1
+            j = max(0, min(len(mods) - 1, i + delta))
+            if i != j:
+                mods.insert(j, mods.pop(i))
+                self._save(game, mods)
+                self.apply_order(game)
+            return j
+
+    def apply_order(self, game: GameProfile) -> str:
+        """Make the on-disk state reflect the registry order. Returns a short status string."""
+        if game.load_order == "pak_prefix":
+            return self._apply_pak_order(game)
+        if game.load_order == "witcher3":
+            return self._apply_w3_priorities(game)
+        return ""
+
+    def _apply_pak_order(self, game: GameProfile) -> str:
+        root = game.game_dir(self.settings.extra_library_paths)
+        if not root:
+            return "gra nie znaleziona"
+        mp = game.mod_path.strip("/")
+        n = len(mp.split("/"))
+        with self.lock:
+            mods = self.list(game)
+            idx = 0
+            for m in mods:
+                if not m.files or not all(f.startswith(mp + "/") and len(f.split("/")) > n for f in m.files):
+                    continue
+                idx += 1
+                stage = self.staging_dir(game, m.key)
+                new_files, changed = [], False
+                for f in m.files:
+                    parts = f.split("/")
+                    new = f"{idx:03d}_{ORDER_PREFIX.sub('', parts[n])}"
+                    if new != parts[n]:
+                        parts[n] = new
+                        changed = True
+                    new_files.append("/".join(parts))
+                if not changed:
+                    continue
+                for old, new in zip(m.files, new_files):
+                    if old == new:
+                        continue
+                    for base in (stage, root if m.enabled else None):
+                        if not base:
+                            continue
+                        so, sn = os.path.join(base, *old.split("/")), os.path.join(base, *new.split("/"))
+                        if os.path.exists(so):
+                            os.makedirs(os.path.dirname(sn), exist_ok=True)
+                            os.replace(so, sn)
+                            _prune_empty_dirs(os.path.dirname(so), stop_at={
+                                os.path.realpath(os.path.join(base, *mp.split("/"))), os.path.realpath(base)})
+                m.files = new_files
+            self._save(game, mods)
+        return "kolejność zastosowana"
+
+    def _w3_settings_path(self, game: GameProfile) -> str | None:
+        root = game.game_dir(self.settings.extra_library_paths)
+        if not root or not game.steam_appid:
+            return None
+        lib = os.path.dirname(os.path.dirname(root))
+        docs = os.path.join(lib, "compatdata", str(game.steam_appid), "pfx", "drive_c", "users",
+                            "steamuser", "Documents", "The Witcher 3")
+        return os.path.join(docs, "mods.settings") if os.path.isdir(docs) else None
+
+    def _apply_w3_priorities(self, game: GameProfile) -> str:
+        path = self._w3_settings_path(game)
+        if not path:
+            return "uruchom grę raz (brak folderu Documents/The Witcher 3 w Proton)"
+        mp = game.mod_path.strip("/")
+        n = len(mp.split("/"))
+        sections: dict[str, dict] = {}
+        cur = None
+        if os.path.isfile(path):
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if line.startswith("[") and line.endswith("]"):
+                        cur = line[1:-1]
+                        sections.setdefault(cur, {})
+                    elif "=" in line and cur is not None:
+                        k, v = line.split("=", 1)
+                        sections[cur][k.strip()] = v.strip()
+        prio = 0
+        for m in self.list(game):
+            folders = []
+            for f in m.files:
+                parts = f.split("/")
+                if f.startswith(mp + "/") and len(parts) > n + 1 and parts[n] not in folders:
+                    folders.append(parts[n])
+            if not folders:
+                continue
+            prio += 1
+            for fld in folders:
+                sec = sections.setdefault(fld, {})
+                sec["Enabled"] = "1" if m.enabled else "0"
+                sec["Priority"] = str(prio)
+        with self.lock:
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+                for sec, kv in sections.items():
+                    fh.write(f"[{sec}]\n")
+                    for k, v in kv.items():
+                        fh.write(f"{k}={v}\n")
+                    fh.write("\n")
+            os.replace(tmp, path)
+        return "zapisano mods.settings"
 
 
 def _prune_empty_dirs(path: str, stop_at: set[str]) -> None:

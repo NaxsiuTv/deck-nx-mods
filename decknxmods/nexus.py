@@ -183,8 +183,11 @@ class NexusClient:
         return int(game["id"])
 
     def browse(self, domain: str, sort: str = "downloads", search: str = "",
-               show_adult: bool = False, offset: int = 0, count: int = 20) -> tuple[list[dict], int]:
+               show_adult: bool = False, offset: int = 0, count: int = 20,
+               language: str = "") -> tuple[list[dict], int]:
         flt: dict = {"gameDomainName": [{"value": domain}]}
+        if language:
+            flt["languageName"] = [{"value": language}]
         if search.strip():
             flt["nameStemmed"] = [{"value": search.strip(), "op": "MATCHES"}]
         if not show_adult:
@@ -232,7 +235,49 @@ class NexusClient:
         files.sort(key=lambda f: (order.get(f["category"], 9), not f["primary"], -f["date"]))
         return [f for f in files if f["category"] not in ("ARCHIVED", "DELETED")]
 
-    def download(self, url: str, dest: str, progress=None, cancel: threading.Event | None = None) -> str:
+    def preferences(self) -> dict:
+        """Account preferences from the Nexus profile (needs a personal API key)."""
+        data = self._gql("{ preferences { adult } }")
+        return data.get("preferences") or {}
+
+    def files_many(self, domain: str, mod_ids: list[int]) -> dict[int, list[dict]]:
+        """File lists of several mods in one GraphQL request."""
+        gid = self.game_id(domain)
+        out: dict[int, list[dict]] = {}
+        ids = [int(i) for i in mod_ids]
+        for start in range(0, len(ids), 20):
+            chunk = ids[start:start + 20]
+            body = " ".join(f"m{i}: modFiles(modId: {i}, gameId: {gid}) "
+                            "{ fileId name version category date primary sizeInBytes }" for i in chunk)
+            data = self._gql("{ " + body + " }")
+            for i in chunk:
+                out[i] = [{"file_id": int(f["fileId"]), "name": clean_text(f.get("name")),
+                           "version": f.get("version") or "", "category": (f.get("category") or "").upper(),
+                           "date": int(f.get("date") or 0), "primary": bool(f.get("primary")),
+                           "size": int(f.get("sizeInBytes") or 0)}
+                          for f in (data.get(f"m{i}") or [])]
+        return out
+
+    def requirements_many(self, domain: str, mod_ids: list[int]) -> dict[int, list[dict]]:
+        """Nexus mod requirements ("this mod needs …") for several mods."""
+        gid = self.game_id(domain)
+        out: dict[int, list[dict]] = {}
+        ids = [int(i) for i in mod_ids]
+        for start in range(0, len(ids), 15):
+            chunk = ids[start:start + 15]
+            body = " ".join(f"m{i}: mod(modId: {i}, gameId: {gid}) {{ name modRequirements {{ nexusRequirements "
+                            "{ nodes { modId modName gameId url notes externalRequirement } } } } }" for i in chunk)
+            data = self._gql("{ " + body + " }")
+            for i in chunk:
+                node = ((data.get(f"m{i}") or {}).get("modRequirements") or {}).get("nexusRequirements") or {}
+                out[i] = [{"mod_id": int(r.get("modId") or 0), "name": clean_text(r.get("modName")),
+                           "game_id": r.get("gameId"), "url": r.get("url") or "", "notes": clean_text(r.get("notes")),
+                           "external": bool(r.get("externalRequirement"))}
+                          for r in node.get("nodes") or []]
+        return out
+
+    def download(self, url: str, dest: str, progress=None, cancel: threading.Event | None = None,
+                 throttle=None) -> str:
         with self.session.get(url, stream=True, timeout=TIMEOUT) as r:
             if r.status_code != 200:
                 raise NexusError(f"Pobieranie nie powiodło się (HTTP {r.status_code}).", r.status_code)
@@ -246,6 +291,8 @@ class NexusClient:
                     if chunk:
                         fh.write(chunk)
                         done += len(chunk)
+                        if throttle:
+                            throttle(len(chunk))
                         if progress:
                             progress(done, total)
         import os
@@ -302,6 +349,14 @@ def human_size(n: int) -> str:
             return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
         size /= 1024
     return f"{n} B"
+
+
+def files_pl(n: int) -> str:
+    if n == 1:
+        return "1 plik"
+    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        return f"{n} pliki"
+    return f"{n} plików"
 
 
 def human_count(n: int) -> str:

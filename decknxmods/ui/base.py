@@ -95,8 +95,15 @@ class Screen:
         pygame.draw.rect(surf, gfx.BG2, (0, y, W, FOOTER_H))
         pygame.draw.line(surf, gfx.LINE, (0, y), (W, y))
         status = self.app.status_line()
-        if status:
-            gfx.text(surf, status, (24, y + FOOTER_H // 2), 17, gfx.DIM, anchor="midleft", max_w=430)
+        # measure the hints first; the status text only gets the space that is left
+        widths, total = [], 0
+        for btn, label in self.hints():
+            gw = 30 if btn in gfx.BTN_COLORS else max(40, gfx.text_size(btn, 15, True)[0] + 16)
+            widths.append(gw)
+            total += gfx.text_size(label, 18)[0] + 10 + gw + 26
+        room = W - 24 - total - 24 - 24
+        if status and room > 140:
+            gfx.text(surf, status, (24, y + FOOTER_H // 2), 17, gfx.DIM, anchor="midleft", max_w=room)
         x = W - 24
         for btn, label in reversed(self.hints()):
             tw = gfx.text_size(label, 18)[0]

@@ -11,7 +11,8 @@
       "game_root_markers": ["SB"],
       "strip_prefixes": ["~mods"],
       "wrap_markers": [],
-      "steam_dir_names": ["StellarBlade", "Stellar Blade"]
+      "steam_dir_names": ["StellarBlade", "Stellar Blade"],
+      "load_order": "pak_prefix"
     },
     {
       "id": "witcher3",
@@ -23,7 +24,8 @@
       "game_root_markers": ["mods", "dlc", "bin"],
       "strip_prefixes": [],
       "wrap_markers": ["content"],
-      "steam_dir_names": ["The Witcher 3", "The Witcher 3 Wild Hunt"]
+      "steam_dir_names": ["The Witcher 3", "The Witcher 3 Wild Hunt"],
+      "load_order": "witcher3"
     }
   ]
 }

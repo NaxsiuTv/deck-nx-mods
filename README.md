@@ -21,6 +21,37 @@ pełna obsługa pada i ekranu dotykowego.
   do działającego DeckNxMods (konta bez Premium).
 - **Pliki lokalne** – instalacja archiwów z `~/Downloads`.
 
+### Nowości w 0.2.0
+
+- **Warianty modów** – archiwa z `fomod/ModuleConfig.xml` (kroki, grupy, warunki, opisy, obrazki) oraz archiwa
+  z kilkoma folderami-wariantami (np. różne stroje) pokazują przed instalacją ekran wyboru pod pada i dotyk
+  zamiast wypakowywać wszystko naraz. Wybrane opcje są zapisane przy modzie.
+- **Istniejące mody** – przy starcie i przy wejściu do gry skanowane są foldery modów (`mods`,
+  `SB/Content/Paks/~mods`). Mody wrzucone ręcznie lub innym narzędziem są dodawane do menedżera i można je
+  włączać, wyłączać i usuwać.
+- **Szybkie akcje gry** – **Uruchom grę** (`steam://rungameid/<AppID>`, przycisk **VIEW**), **Disable All**
+  (tryb Vanilla: wyłącza wszystkie mody bez usuwania, „Przywróć mody” włącza je z powrotem) i **Reset Game
+  Modding** (z potwierdzeniem; odinstalowuje wszystko i czyści folder modów).
+- **Zakładki gry**: *Moje mody* (rozmiar, wersja, lista plików, włączanie/usuwanie), *Kolejność* (priorytety),
+  *Zdrowie* (konflikty, brakujące wymagania z API Nexusa, naprawa struktury folderów i uprawnień),
+  *Aktualizacje* (mody z Nexusa i nowe wydania DeckNxMods), *Pobrane* (instalacja archiwów z `~/Downloads`
+  jednym kliknięciem; nazwy `Nazwa-ID-wersja-czas.zip` są rozpoznawane).
+- **Ustawienia** – nazwa konta, status Premium/Free, ustawienie Adult Content z profilu Nexusa (filtr 18+:
+  ukrywaj / zgodnie z profilem / pokazuj), pobieranie równoległe, Download-ahead/Unpack-ahead, język modów
+  (filtr przeglądania), limit przepustowości, Disk Safety (blokada poniżej ustalonej ilości wolnych GB)
+  i **Zgłoś problem** (raport diagnostyczny + eksport logu do `~/Downloads`, bez klucza API).
+
+#### Kolejność ładowania
+
+- **Stellar Blade** – Unreal ładuje pliki `.pak` z `~mods` alfabetycznie, a późniejsze wygrywają. DeckNxMods
+  nadaje folderom/plikom modów numeryczny prefiks (`001_`, `002_`, …) zgodny z kolejnością na liście
+  (niżej = ładowany później = wygrywa).
+- **The Witcher 3** – priorytety zapisywane w `mods.settings` w prefiksie Proton
+  (`compatdata/292030/pfx/.../Documents/The Witcher 3/`; folder powstaje po pierwszym uruchomieniu gry).
+  Wyżej na liście = niższy numer priorytetu = wygrywa konflikty (konwencja społeczności; sprawdź w Script
+  Mergerze, jeśli używasz).
+- Własne gry: pole `load_order` w profilu (`pak_prefix`, `witcher3` lub puste).
+
 ### Wbudowane gry
 
 | Gra | Steam AppID | Domena Nexus | Folder modów |
@@ -82,6 +113,7 @@ W aplikacji: kafelek **Dodaj grę** (albo **X** na grze, by ją edytować). Lub 
 | `game_root_markers` | jeśli archiwum zawiera te foldery (np. `bin`, `SB`), pliki trafiają względem katalogu gry |
 | `strip_prefixes` | foldery „opakowujące” do pominięcia (np. `~mods`) |
 | `wrap_markers` | w trybie `root`: folder (np. `content`), który musi leżeć w folderze moda – brakujący zostanie utworzony |
+| `load_order` | `pak_prefix`, `witcher3` albo puste – sposób ustawiania kolejności |
 | `game_path` | ręczna ścieżka gry (puste = wykrywanie Steam) |
 
 Wpis z tym samym `id` co wbudowany profil nadpisuje go.
@@ -94,7 +126,8 @@ Wpis z tym samym `id` co wbudowany profil nadpisuje go.
 | `~/.config/DeckNxMods/games.json` | Twoje profile gier |
 | `~/.local/share/DeckNxMods/downloads/` | pobrane archiwa |
 | `~/.local/share/DeckNxMods/staging/` | kopie zainstalowanych modów (do włączania/wyłączania) |
-| `~/.local/share/DeckNxMods/installed/` | rejestr zainstalowanych modów |
+| `~/.local/share/DeckNxMods/installed/` | rejestr zainstalowanych modów (kolejność, tryb Vanilla) |
+| `~/.local/share/DeckNxMods/logs/` | log aplikacji (klucz API jest maskowany) |
 
 ## Budowanie
 
@@ -114,8 +147,11 @@ Klawiatura w trybie deweloperskim: strzałki, Enter (A), Esc (B), F3 (X), F4 (Y)
 
 ## Ograniczenia
 
-- Instalatory FOMOD (wybór wariantów) nie są obsługiwane – instalowana jest cała zawartość archiwum.
-- Brak sortowania kolejności ładowania (load order).
+- FOMOD: obsługiwane są kroki, grupy, flagi, zależności plików i warunkowe instalacje; nietypowe rozszerzenia
+  (np. skrypty C#/`.dll` instalatora) są ignorowane.
+- Sprawdzanie aktualizacji aplikacji dla **prywatnego** repozytorium wymaga tokenu GitHub z dostępem do odczytu
+  (Ustawienia → Token GitHub). Aktualizacja = pobranie paczki do `~/Downloads` i uruchomienie `install.sh`.
+- Konflikty wykrywane są po ścieżkach plików; zawartość `.pak` nie jest porównywana.
 
 ## Licencja
 

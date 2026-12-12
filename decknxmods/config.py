@@ -27,6 +27,7 @@ DEFAULT_DOWNLOADS_DIR = os.path.join(DATA_DIR, "downloads")
 STAGING_DIR = os.path.join(DATA_DIR, "staging")
 BACKUP_DIR = os.path.join(DATA_DIR, "backups")
 INSTALLED_DIR = os.path.join(DATA_DIR, "installed")
+LOG_DIR = os.path.join(DATA_DIR, "logs")
 NXM_QUEUE_DIR = os.path.join(DATA_DIR, "nxm_queue")
 THUMB_CACHE_DIR = os.path.join(CACHE_DIR, "images")
 
@@ -60,7 +61,7 @@ def clean_env() -> dict:
 
 def ensure_dirs() -> None:
     for d in (CONFIG_DIR, DATA_DIR, CACHE_DIR, STAGING_DIR, BACKUP_DIR,
-              INSTALLED_DIR, NXM_QUEUE_DIR, THUMB_CACHE_DIR):
+              INSTALLED_DIR, NXM_QUEUE_DIR, THUMB_CACHE_DIR, LOG_DIR):
         os.makedirs(d, exist_ok=True)
 
 
@@ -92,15 +93,39 @@ def read_json(path: str, default):
         return default
 
 
+LANGUAGES = ["", "English", "Polish", "German", "French", "Spanish", "Russian", "Italian",
+             "Portuguese", "Chinese", "Japanese", "Korean"]
+BANDWIDTH_STEPS_KB = [0, 512, 1024, 2048, 5120, 10240, 20480]
+DISK_SAFETY_STEPS_GB = [0, 1, 2, 5, 10, 20]
+ADULT_MODES = ["hide", "profile", "show"]
+DEFAULT_REPO = "NaxsiuTv/deck-nx-mods"
+
+
 @dataclass
 class Settings:
     api_key: str = ""
-    show_adult: bool = False
+    adult_mode: str = "hide"                 # hide | profile (follow Nexus account) | show
+    nexus_adult: bool | None = None          # "Adult content" preference fetched from the Nexus profile
     keep_archives: bool = True
     downloads_dir: str = ""
     nexus_user: str = ""
     nexus_premium: bool = False
     extra_library_paths: list = field(default_factory=list)
+    parallel_downloads: int = 2
+    unpack_ahead: bool = True
+    mod_language: str = ""                   # "" = any
+    bandwidth_kb: int = 0                    # 0 = unlimited (KiB/s)
+    min_free_gb: int = 2                     # Disk Safety
+    github_token: str = ""                   # optional, needed only for private release repos
+    update_repo: str = DEFAULT_REPO
+
+    @property
+    def show_adult(self) -> bool:
+        if self.adult_mode == "show":
+            return True
+        if self.adult_mode == "profile":
+            return bool(self.nexus_adult)
+        return False
 
     @property
     def downloads(self) -> str:
@@ -111,11 +136,16 @@ class Settings:
         raw = read_json(SETTINGS_FILE, {})
         s = cls()
         if isinstance(raw, dict):
+            if raw.get("show_adult") is True and "adult_mode" not in raw:   # v0.1 migration
+                raw["adult_mode"] = "show"
             for k, v in raw.items():
-                if hasattr(s, k):
+                if k in cls.__dataclass_fields__:
                     setattr(s, k, v)
+        s.parallel_downloads = max(1, min(4, int(s.parallel_downloads or 1)))
+        if s.adult_mode not in ADULT_MODES:
+            s.adult_mode = "hide"
         return s
 
     def save(self) -> None:
-        # Contains the personal API key -> keep it readable only by the user.
+        # Contains the personal API key / token -> keep it readable only by the user.
         atomic_write_json(SETTINGS_FILE, asdict(self), private=True)

@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass, field
 from . import config, steam
 
 INSTALL_MODES = ("subfolder", "root")
+LOAD_ORDER_MODES = ("", "pak_prefix", "witcher3")
 
 
 @dataclass
@@ -22,6 +23,7 @@ class GameProfile:
     strip_prefixes: list = field(default_factory=list)     # dirs to strip (path continues after them)
     wrap_markers: list = field(default_factory=list)       # e.g. "content": needs a mod folder around it
     steam_dir_names: list = field(default_factory=list)
+    load_order: str = ""                     # "" | "pak_prefix" (UE paks) | "witcher3" (mods.settings priorities)
     game_path: str = ""                      # manual override of the detected game folder
     builtin: bool = False
 
@@ -35,6 +37,8 @@ class GameProfile:
         known["steam_appid"] = str(known.get("steam_appid") or "")
         if known.get("install_mode") not in INSTALL_MODES:
             known["install_mode"] = "subfolder"
+        if known.get("load_order") not in LOAD_ORDER_MODES:
+            known["load_order"] = ""
         g = cls(**known)
         g.builtin = builtin
         return g

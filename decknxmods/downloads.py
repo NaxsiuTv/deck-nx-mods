@@ -1,20 +1,69 @@
-"""Background download + install queue."""
+"""Background download + install queue (parallel downloads, unpack-ahead, bandwidth limit, disk safety)."""
 from __future__ import annotations
 
 import itertools
 import os
 import queue
 import re
+import shutil
 import threading
 import time
 from dataclasses import dataclass, field
 from urllib.parse import unquote, urlparse
 
+from . import log
 from .games import GameProfile
-from .modmanager import ModManager
-from .nexus import NexusClient, NexusError
+from .modmanager import InstallCancelled, ModManager
+from .nexus import NexusClient, NexusError, human_size
 
 _ids = itertools.count(1)
+GIB = 1024 ** 3
+MAX_WORKERS = 4
+
+
+class DiskSafetyError(NexusError):
+    pass
+
+
+def free_bytes(path: str) -> int:
+    while path and not os.path.exists(path):
+        parent = os.path.dirname(path)
+        if parent == path:
+            break
+        path = parent
+    return shutil.disk_usage(path or "/").free
+
+
+def ensure_space(path: str, need: int, min_free_gb: int, what: str = "") -> None:
+    """Disk Safety: refuse work that would leave less than `min_free_gb` free."""
+    if min_free_gb <= 0 and need <= 0:
+        return
+    free = free_bytes(path)
+    if free - need < min_free_gb * GIB:
+        raise DiskSafetyError(
+            f"Disk Safety: za mało wolnego miejsca{(' (' + what + ')') if what else ''} – wolne "
+            f"{human_size(free)}, potrzeba {human_size(need)} + zapas {min_free_gb} GB.")
+
+
+class RateLimiter:
+    """Shared bandwidth limiter (token bucket without bursts) across all download threads."""
+
+    def __init__(self, get_rate_bytes):
+        self.get_rate = get_rate_bytes
+        self.lock = threading.Lock()
+        self.next = 0.0
+
+    def consume(self, n: int) -> None:
+        rate = self.get_rate()
+        if rate <= 0:
+            return
+        with self.lock:
+            now = time.monotonic()
+            start = max(self.next, now)
+            self.next = start + n / rate
+            wait = start - now
+        if wait > 0:
+            time.sleep(wait)
 
 
 @dataclass
@@ -29,18 +78,24 @@ class Task:
     nxm_key: str | None = None
     nxm_expires: str | None = None
     local_path: str = ""                 # install an already-downloaded archive
+    size: int = 0                        # expected archive size (Disk Safety)
+    replace_keys: tuple = ()
     id: int = field(default_factory=lambda: next(_ids))
-    state: str = "queued"                # queued, downloading, installing, done, error, cancelled
+    state: str = "queued"                # queued, downloading, waiting, installing, choose, done, error, cancelled
     status: str = "W kolejce"
     done_bytes: int = 0
     total_bytes: int = 0
     error: str = ""
     finished_at: float = 0.0
+    path: str = ""
     cancel: threading.Event = field(default_factory=threading.Event)
+    prepared: object = None
+    choice: object = None
+    choice_event: threading.Event = field(default_factory=threading.Event)
 
     @property
     def progress(self) -> float:
-        if self.state in ("done",):
+        if self.state == "done":
             return 1.0
         if self.total_bytes:
             return min(1.0, self.done_bytes / self.total_bytes)
@@ -48,7 +103,7 @@ class Task:
 
     @property
     def active(self) -> bool:
-        return self.state in ("queued", "downloading", "installing")
+        return self.state in ("queued", "downloading", "waiting", "installing", "choose")
 
 
 class DownloadManager:
@@ -59,11 +114,19 @@ class DownloadManager:
         self.on_event = on_event or (lambda kind, task: None)
         self.tasks: list[Task] = []
         self._q: "queue.Queue[Task]" = queue.Queue()
-        self._thread = threading.Thread(target=self._worker, name="downloads", daemon=True)
-        self._thread.start()
+        self._install_q: "queue.Queue[Task]" = queue.Queue()
+        self._install_lock = threading.Lock()
+        self._cv = threading.Condition()
+        self._downloading = 0
+        self.limiter = RateLimiter(lambda: self.settings.bandwidth_kb * 1024)
+        for i in range(MAX_WORKERS):
+            threading.Thread(target=self._worker, name=f"dl-{i}", daemon=True).start()
+        threading.Thread(target=self._install_worker, name="installer", daemon=True).start()
 
+    # ------------------------------------------------------------------ api
     def submit(self, task: Task) -> Task:
         self.tasks.append(task)
+        log.info("Queued task %s (%s, mod %s file %s)", task.name, task.game.id, task.mod_id, task.file_id)
         self._q.put(task)
         return task
 
@@ -73,6 +136,21 @@ class DownloadManager:
     def clear_finished(self) -> None:
         self.tasks = [t for t in self.tasks if t.active]
 
+    def provide_choice(self, task: Task, selection) -> None:
+        task.choice = selection
+        task.choice_event.set()
+
+    # -------------------------------------------------------------- workers
+    def _fail(self, task: Task, e: BaseException) -> None:
+        if task.cancel.is_set() or isinstance(e, InstallCancelled):
+            task.state, task.status, task.error = "cancelled", "Anulowano", ""
+            log.info("Task cancelled: %s", task.name)
+        else:
+            task.state, task.status, task.error = "error", "Błąd", str(e)
+            log.error("Task failed: %s – %s", task.name, e)
+            self.on_event("error", task)
+        task.finished_at = time.time()
+
     def _worker(self) -> None:
         while True:
             task = self._q.get()
@@ -80,46 +158,104 @@ class DownloadManager:
                 task.state, task.status = "cancelled", "Anulowano"
                 continue
             try:
-                self._run(task)
-                task.state, task.status = "done", "Zainstalowano"
-                self.on_event("done", task)
-            except Exception as e:  # noqa: BLE001 - surface any failure to the UI
-                if task.cancel.is_set():
-                    task.state, task.status = "cancelled", "Anulowano"
+                if not task.local_path:
+                    self._acquire_slot(task)
+                    try:
+                        self._download(task)
+                    finally:
+                        self._release_slot()
                 else:
-                    task.state, task.status, task.error = "error", "Błąd", str(e)
-                    self.on_event("error", task)
-            finally:
-                task.finished_at = time.time()
+                    task.path = task.local_path
+                if task.cancel.is_set():
+                    raise NexusError("Anulowano.")
+                if self.settings.unpack_ahead:
+                    task.state, task.status = "waiting", "Czeka na rozpakowanie…"
+                    self._install_q.put(task)
+                else:
+                    self._install(task)
+            except Exception as e:  # noqa: BLE001 - surface any failure to the UI
+                self._fail(task, e)
 
-    def _run(self, task: Task) -> None:
+    def _acquire_slot(self, task: Task) -> None:
+        with self._cv:
+            while self._downloading >= max(1, min(MAX_WORKERS, self.settings.parallel_downloads)):
+                if task.cancel.is_set():
+                    raise NexusError("Anulowano.")
+                self._cv.wait(0.5)
+            self._downloading += 1
+
+    def _release_slot(self) -> None:
+        with self._cv:
+            self._downloading -= 1
+            self._cv.notify_all()
+
+    def _install_worker(self) -> None:
+        while True:
+            task = self._install_q.get()
+            try:
+                if task.cancel.is_set():
+                    raise NexusError("Anulowano.")
+                self._install(task)
+            except Exception as e:  # noqa: BLE001
+                self._fail(task, e)
+
+    # ----------------------------------------------------------------- steps
+    def _download(self, task: Task) -> None:
         client: NexusClient = self._client()
-        path = task.local_path
-        if not path:
-            task.state, task.status = "downloading", "Pobieranie linku…"
-            links = client.download_links(task.game.nexus_domain, task.mod_id, task.file_id,
-                                          task.nxm_key, task.nxm_expires)
-            if not links:
-                raise NexusError("Nexus nie zwrócił żadnego serwera pobierania.")
-            url = links[0].get("URI")
-            fname = os.path.basename(unquote(urlparse(url).path)) or f"{task.mod_id}-{task.file_id}.zip"
-            fname = re.sub(r"[^\w.\- ()+\[\]]", "_", fname)
-            dest_dir = os.path.join(self.settings.downloads, task.game.id)
-            os.makedirs(dest_dir, exist_ok=True)
-            path = os.path.join(dest_dir, fname)
-            task.status = "Pobieranie…"
+        ensure_space(self.settings.downloads, task.size, self.settings.min_free_gb, "pobieranie")
+        task.state, task.status = "downloading", "Pobieranie linku…"
+        links = client.download_links(task.game.nexus_domain, task.mod_id, task.file_id,
+                                      task.nxm_key, task.nxm_expires)
+        if not links:
+            raise NexusError("Nexus nie zwrócił żadnego serwera pobierania.")
+        url = links[0].get("URI")
+        fname = os.path.basename(unquote(urlparse(url).path)) or f"{task.mod_id}-{task.file_id}.zip"
+        fname = re.sub(r"[^\w.\- ()+\[\]]", "_", fname)
+        dest_dir = os.path.join(self.settings.downloads, task.game.id)
+        os.makedirs(dest_dir, exist_ok=True)
+        task.path = os.path.join(dest_dir, fname)
+        task.status = "Pobieranie…"
 
-            def prog(done, total):
-                task.done_bytes, task.total_bytes = done, total
+        def prog(done, total):
+            task.done_bytes, task.total_bytes = done, total
+            if total and done == 0:
+                ensure_space(self.settings.downloads, total, self.settings.min_free_gb, "pobieranie")
 
-            client.download(url, path, prog, task.cancel)
-        if task.cancel.is_set():
-            raise NexusError("Anulowano.")
+        client.download(url, task.path, prog, task.cancel, throttle=self.limiter.consume)
+        log.info("Downloaded %s (%s)", fname, human_size(task.done_bytes))
+
+    def _install(self, task: Task) -> None:
+        with self._install_lock:
+            try:
+                size = os.path.getsize(task.path)
+            except OSError:
+                size = task.size
+            ensure_space(self.manager.settings.downloads, size * 2, self.settings.min_free_gb, "rozpakowanie")
+            root = task.game.game_dir(self.settings.extra_library_paths)
+            if root:
+                ensure_space(root, size, self.settings.min_free_gb, "folder gry")
+            task.state, task.status = "installing", "Instalowanie…"
+
+            def step(msg):
+                task.status = msg
+
+            self.manager.install_archive(task.game, task.path, task.name, mod_id=task.mod_id,
+                                         file_id=task.file_id, file_name=task.file_name,
+                                         version=task.version, thumbnail=task.thumbnail, progress=step,
+                                         chooser=lambda prepared: self._choose(task, prepared),
+                                         replace_keys=task.replace_keys)
+            task.state, task.status = "done", "Zainstalowano"
+            task.finished_at = time.time()
+            self.on_event("done", task)
+
+    def _choose(self, task: Task, prepared):
+        """Block this task until the UI returns the variant selection."""
+        task.prepared = prepared
+        task.choice, task.state, task.status = None, "choose", "Wybierz wariant"
+        task.choice_event.clear()
+        self.on_event("choose", task)
+        while not task.choice_event.wait(0.5):
+            if task.cancel.is_set():
+                return None
         task.state, task.status = "installing", "Instalowanie…"
-
-        def step(msg):
-            task.status = msg
-
-        self.manager.install_archive(task.game, path, task.name, mod_id=task.mod_id,
-                                     file_id=task.file_id, file_name=task.file_name,
-                                     version=task.version, thumbnail=task.thumbnail, progress=step)
+        return None if task.cancel.is_set() else task.choice

@@ -9,7 +9,7 @@ import sys
 import time
 import traceback
 
-from . import APP_NAME, __version__, config, nxm
+from . import APP_NAME, __version__, config, log, nxm
 
 
 class App:
@@ -24,6 +24,7 @@ class App:
 
         self.pg = pygame
         config.ensure_dirs()
+        log.setup()
         os.environ.setdefault("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0")
         pygame.display.init()
         pygame.font.init()
@@ -41,6 +42,8 @@ class App:
             pass
 
         self.settings = config.Settings.load()
+        log.register_secret(self.settings.api_key)
+        log.register_secret(self.settings.github_token)
         self.client = NexusClient(self.settings.api_key)
         self.mods = ModManager(self.settings)
         self.images = gfx.ImageCache(lambda: self.client.session)
@@ -59,6 +62,7 @@ class App:
 
         from .ui.screens import HomeScreen
         self.push(HomeScreen(self))
+        self._startup_scan()
 
     # ----------------------------------------------------------------- helpers
     def _set_icon(self) -> None:
@@ -75,8 +79,31 @@ class App:
         from .games import load_games
         self.games = load_games()
 
+    def library_paths(self) -> list[str]:
+        from . import steam
+        return steam.library_steamapps(self.settings.extra_library_paths)
+
+    def _startup_scan(self) -> None:
+        """Detect mods that were put into the games' mod folders by hand or by other tools."""
+        from .ui.screens import run_async
+
+        def work():
+            found = {}
+            for g in self.games:
+                new = self.mods.scan_unmanaged(g)
+                if new:
+                    found[g.name] = len(new)
+            return found
+
+        def done(found):
+            if found:
+                self.toast("Wykryto istniejące mody: " + ", ".join(f"{n} ({c})" for n, c in found.items()), "info", 6)
+
+        run_async(self, work, done, lambda e: log.warning("startup scan failed: %s", e))
+
     def set_api_key(self, key: str) -> None:
         from .nexus import NexusClient
+        log.register_secret(key)
         self.settings.api_key = key
         if not key:
             self.settings.nexus_user = ""
@@ -138,6 +165,12 @@ class App:
         self.running = False
 
     def _on_task_event(self, kind: str, task) -> None:
+        if kind == "choose":
+            from .ui.extra import FomodScreen, VariantScreen
+            kind_cls = FomodScreen if task.prepared.kind == "fomod" else VariantScreen
+            self.push(kind_cls(self, task))
+            self.toast(f"„{task.name}” wymaga wyboru wariantu", "info", 4)
+            return
         if kind == "done":
             self.toast(f"Zainstalowano: {task.name}", "ok")
         else:
@@ -230,6 +263,7 @@ class App:
                 except Exception:  # noqa: BLE001
                     self.errors += 1
                     traceback.print_exc()
+                    log.exception("UI callback failed")
             if not self.stack:
                 break
             self._nxm_poll -= dt
@@ -257,17 +291,18 @@ class App:
         # toasts
         tnow = time.time()
         self.toasts = [t for t in self.toasts if t[2] > tnow]
-        y = gfx.HEADER_H + 12
-        for text, kind, _exp in self.toasts:
+        y = gfx.H - gfx.FOOTER_H - 12
+        for text, kind, _exp in reversed(self.toasts):
             col = {"ok": gfx.OK, "error": gfx.ERR, "warn": gfx.WARN}.get(kind, gfx.ACCENT)
-            lines = gfx.wrap(text, 18, 440, max_lines=3)
+            lines = gfx.wrap(text, 18, 500, max_lines=3)
             h = 20 + 24 * len(lines)
-            r = pg.Rect(gfx.W - 500, y, 476, h)
-            gfx.alpha_fill(surf, gfx.PANEL, r, 240, 12)
+            y -= h
+            r = pg.Rect(gfx.W - 556, y, 532, h)
+            gfx.alpha_fill(surf, gfx.PANEL_HI, r, 245, 12)
             pg.draw.rect(surf, col, (r.x, r.y + 8, 5, r.h - 16), border_radius=3)
             for i, ln in enumerate(lines):
                 gfx.text(surf, ln, (r.x + 20, r.y + 10 + i * 24), 18)
-            y += h + 8
+            y -= 8
         pg.display.flip()
 
 
@@ -287,12 +322,14 @@ def _selftest() -> int:
     g = app.games[0]
     sample = {"mod_id": 1, "name": "Test", "thumbnail": "", "downloads": 10, "endorsements": 2,
               "author": "x", "adult": False}
+    from .ui import extra, gamescreen
     builders = [
         lambda: screens.SettingsScreen(app),
+        lambda: extra.ReportScreen(app),
         lambda: screens.GameFormScreen(app, g),
         lambda: screens.GameFormScreen(app, None),
         lambda: screens.DownloadsScreen(app),
-        lambda: screens.GameScreen(app, g),
+        lambda: gamescreen.GameScreen(app, g),
         lambda: screens.ModDetailScreen(app, g, sample),
         lambda: base.KeyboardDialog(app, "Test", "abc", lambda v: None, secret=True),
         lambda: base.MenuDialog(app, "Menu", [("A", None), ("B", None)], message="msg"),
@@ -305,9 +342,9 @@ def _selftest() -> int:
         app.run(max_frames=3)
         if s in app.stack:
             app.pop(s)
-    gs = screens.GameScreen(app, g)
+    gs = gamescreen.GameScreen(app, g)
     app.push(gs)
-    for i in range(len(screens.TABS)):
+    for i in range(len(gamescreen.TABS)):
         gs.tab = i
         gs.load()
         app.run(max_frames=2)
