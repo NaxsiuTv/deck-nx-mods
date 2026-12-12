@@ -11,16 +11,17 @@ permissions:
   contents: write
 
 env:
-  SEVENZIP_VERSION: "2409"
+  SEVENZIP_TAG: "26.06"
+  SEVENZIP_FILE: "7z2606-linux-x64.tar.xz"
 
 jobs:
   build:
     # Oldest supported Ubuntu => oldest glibc, so the binary runs on every SteamOS 3.x release.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -45,7 +46,8 @@ jobs:
       - name: Fetch 7-Zip (7zz) for .7z/.rar extraction
         run: |
           mkdir -p third_party/7zip
-          curl -fsSL "https://www.7-zip.org/a/7z${SEVENZIP_VERSION}-linux-x64.tar.xz" -o 7z.tar.xz
+          # Official 7-Zip builds published by Igor Pavlov on GitHub.
+          curl -fsSL "https://github.com/ip7z/7zip/releases/download/${SEVENZIP_TAG}/${SEVENZIP_FILE}" -o 7z.tar.xz
           tar -xJf 7z.tar.xz -C third_party/7zip
           # 7zzs is the statically linked build – no dependency on SteamOS system libraries.
           test -x third_party/7zip/7zzs
