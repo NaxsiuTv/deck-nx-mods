@@ -579,3 +579,227 @@ def test_english_helpers():
     from decknxmods.nexus import files_pl, human_count
     assert files_pl(1) == "1 file" and files_pl(5) == "5 files"
     assert human_count(874_400) == "874k" and human_count(3_100) == "3.1k" and human_count(2_500_000) == "2.5M"
+
+
+# ------------------------------------------------------------------ v0.4.0
+CATALOG_APPIDS = {
+    "residentevil42023": "2050650", "cyberpunk2077": "1091500", "baldursgate3": "1086940",
+    "skyrimspecialedition": "489830", "fallout4": "377160", "starfield": "1716740", "hogwartslegacy": "990080",
+    "eldenring": "1245620", "reddeadredemption2": "1174180", "stardewvalley": "413150",
+    "monsterhunterworld": "582010", "palworld": "1623730", "sekiro": "814380",
+    "finalfantasy7remake": "1462040", "clairobscurexpedition33": "1903340",
+}
+
+
+def test_catalog_contents(env):
+    _, _, games, _ = env
+    cat = {g.id: g for g in games.catalog_games()}
+    assert {k: v.steam_appid for k, v in cat.items()} == CATALOG_APPIDS
+    assert all(g.nexus_domain == g.id and g.mod_path for g in cat.values())
+    assert cat["skyrimspecialedition"].shared_mod_dir and cat["fallout4"].shared_mod_dir
+    assert cat["baldursgate3"].prefix_root
+
+
+def _fake_library(tmp_path, apps):
+    lib = tmp_path / "Steam" / "steamapps"
+    (lib / "common").mkdir(parents=True)
+    for appid, d in apps.items():
+        (lib / "common" / d).mkdir()
+        (lib / f"appmanifest_{appid}.acf").write_text(
+            '"AppState"\n{\n "appid" "%s"\n "installdir" "%s"\n}\n' % (appid, d), encoding="utf-8")
+    return str(lib)
+
+
+def test_catalog_autodetect_from_steam(env):
+    tmp, _, games, _ = env
+    lib = _fake_library(tmp, {"2050650": "RESIDENT EVIL 4 BIOHAZARD RE4", "1091500": "Cyberpunk 2077"})
+    ids = {g.id for g in games.load_games([lib])}
+    assert {"stellarblade", "witcher3", "residentevil42023", "cyberpunk2077"} <= ids
+    assert "skyrimspecialedition" not in ids                      # not installed -> not listed
+    everything = {g.id for g in games.load_games([lib], show_all=True)}
+    assert set(CATALOG_APPIDS) <= everything
+    re4 = next(g for g in games.load_games([lib]) if g.id == "residentevil42023")
+    assert re4.game_dir([lib]).endswith("RESIDENT EVIL 4 BIOHAZARD RE4")
+
+
+def test_prefix_root_game_dir(env):
+    tmp, _, games, _ = env
+    lib = _fake_library(tmp, {"1086940": "Baldurs Gate 3"})
+    bg3 = next(g for g in games.catalog_games() if g.id == "baldursgate3")
+    assert bg3.game_dir([lib]) is None                              # prefix not created yet
+    pfx = tmp / "Steam" / "steamapps" / "compatdata" / "1086940" / "pfx" / "drive_c" / "users" / "steamuser" \
+        / "AppData" / "Local" / "Larian Studios" / "Baldur's Gate 3"
+    pfx.mkdir(parents=True)
+    assert bg3.game_dir([lib]) == str(pfx)
+
+
+def test_shared_mod_dir_is_never_wiped_or_scanned(env):
+    tmp, _, games, mm = env
+    lib = _fake_library(tmp, {"489830": "Skyrim Special Edition"})
+    root = tmp / "Steam" / "steamapps" / "common" / "Skyrim Special Edition"
+    (root / "Data").mkdir()
+    (root / "Data" / "Skyrim.esm").write_text("base game")
+    g = next(x for x in games.load_games([lib]) if x.id == "skyrimspecialedition")
+    import decknxmods.config as config
+    s = config.Settings.load()
+    s.extra_library_paths = [lib]
+    m = mm.ModManager(s)
+    assert m.scan_unmanaged(g) == []                                # base files are not "hand-installed mods"
+    m.reset_modding(g)
+    assert (root / "Data" / "Skyrim.esm").exists()
+
+
+def test_root_mod_path_layout(env):
+    _, _, games, mm = env
+    g = games.GameProfile.from_dict({"id": "x", "name": "X", "nexus_domain": "x", "mod_path": "",
+                                     "install_mode": "root"})
+    assert mm.plan_layout(["natives/a.bin", "dinput8.dll"], g, "mod") == {"natives/a.bin": "natives/a.bin",
+                                                                       "dinput8.dll": "dinput8.dll"}
+
+
+def test_collection_refs():
+    from decknxmods.nexus import parse_collection_ref
+    assert parse_collection_ref("https://www.nexusmods.com/games/residentevil42023/collections/cdj7fh") == \
+        ("cdj7fh", "residentevil42023")
+    assert parse_collection_ref("https://next.nexusmods.com/residentevil42023/collections/CDJ7FH?tab=mods") == \
+        ("cdj7fh", "residentevil42023")
+    assert parse_collection_ref("cdj7fh") == ("cdj7fh", None)
+    assert parse_collection_ref("not a collection!") == (None, None)
+
+
+def _collection_payload():
+    return {"slug": "abc123", "name": "Test Collection", "user": {"name": "Author"},
+            "game": {"domainName": "residentevil42023", "name": "RE4", "id": 5195},
+            "description": "[b]Hello[/b]", "endorsements": 3, "totalDownloads": 10,
+            "latestPublishedRevision": {
+                "revisionNumber": 2, "modCount": 2, "totalSize": "3000", "downloadLink": "/v2/x",
+                "modFiles": [
+                    {"fileId": 11, "version": "1.0", "optional": False,
+                     "file": {"modId": 1, "name": "A", "version": "1.0", "sizeInBytes": "1000",
+                              "mod": {"name": "Mod A", "author": "au", "thumbnailUrl": "t"}}},
+                    {"fileId": 22, "version": "2.0", "optional": True,
+                     "file": {"modId": 2, "name": "B", "version": "2.0", "sizeInBytes": "2000",
+                              "mod": {"name": "Mod B", "uploader": {"name": "up"}}}}]}}
+
+
+def test_collection_normalisation_and_manifest_merge():
+    from decknxmods import collections as cols
+    from decknxmods.nexus import _norm_collection
+    col = _norm_collection(_collection_payload(), full=True)
+    assert (col["name"], col["author"], col["mod_count"], col["size"], col["revision"]) == \
+        ("Test Collection", "Author", 2, 3000, 2)
+    assert [(m["mod_id"], m["file_id"], m["optional"]) for m in col["mods"]] == [(1, 11, False), (2, 22, True)]
+    assert [m["mod_id"] for m in cols.selected_mods(col, False)] == [1]
+    manifest = {"mods": [{"source": {"modId": 1, "fileId": 11}, "choices": {"type": "fomod", "options": [
+        {"name": "Step", "groups": [{"name": "G", "choices": [{"name": "P", "idx": 0}]}]}]}}]}
+    assert cols.merge_manifest(col, manifest) == 1
+    assert col["mods"][0]["choices"][0]["name"] == "Step" and col["mods"][1]["choices"] is None
+
+
+def test_collection_registry_grouping_and_toggle(env):
+    _, config, games, mm = env
+    from decknxmods import collections as cols
+    from decknxmods.modmanager import InstalledMod
+    from decknxmods.nexus import _norm_collection
+    g = next(x for x in games.load_games() if x.id == "stellarblade")
+    m = mm.ModManager(config.Settings.load())
+    col = _norm_collection(_collection_payload(), full=True)
+    m._save(g, [InstalledMod(key="1-11", name="Mod A", mod_id=1, file_id=11, enabled=False, installed_at=1),
+                InstalledMod(key="9-9", name="Loose", mod_id=9, file_id=9, installed_at=2)])
+    assert cols.register(m, g, col, col["mods"]) == 1               # existing install gets tagged
+    assert m.collections(g)["abc123"]["total"] == 2
+    assert [x.key for x in m.collection_mods(g, "abc123")] == ["1-11"]
+    st = cols.status(m, g, col)
+    assert st[(1, 11)] == "installed" and st[(2, 22)] == "missing"
+    tasks = cols.build_tasks(m, g, col, col["mods"])
+    assert [(t.mod_id, t.file_id, t.collection, t.unattended) for t in tasks] == [(2, 22, "abc123", True)]
+    m.collections(g)                                               # registry survives later saves
+    m._save(g, m.list(g))
+    assert "abc123" in m.collections(g)
+    assert m.uninstall_collection(g, "abc123") == 1
+    assert [x.key for x in m.list(g)] == ["9-9"] and "abc123" not in m.collections(g)
+
+
+def test_fomod_choices_replay(tmp_path):
+    from decknxmods import fomod
+    cfg = fomod.FomodConfig(name="T", image="", required=[], conditional=[], steps=[
+        fomod.Step("Pick", None, [fomod.Group("Outfit", "SelectExactlyOne", [
+            fomod.Plugin("Red"), fomod.Plugin("Blue"), fomod.Plugin("Green")])]),
+        fomod.Step("Extras", None, [fomod.Group("More", "SelectAny", [fomod.Plugin("X"), fomod.Plugin("Y")])])])
+    w = fomod.FomodWizard(cfg, str(tmp_path))
+    n = w.apply_choices([{"name": "Pick", "groups": [{"name": "Outfit", "choices": [{"name": "Blue", "idx": 1}]}]},
+                         {"name": "Extras", "groups": [{"name": "More", "choices": [{"name": "Y", "idx": 1}]}]}])
+    assert n == 2 and w.done
+    assert w.option_names() == ["Blue", "Y"]
+
+
+def test_task_replays_collection_choices(env):
+    tmp, config, games, mm = env
+    from types import SimpleNamespace
+    from decknxmods.downloads import DownloadManager, Task
+    s = config.Settings.load()
+    dm = DownloadManager(lambda: None, mm.ModManager(s), s)
+    g = games.load_games()[0]
+    seen = {}
+    wiz = SimpleNamespace(apply_choices=lambda ch: seen.setdefault("choices", ch), auto=lambda: "SELECTION")
+    prepared = SimpleNamespace(kind="fomod", wizard=wiz, default_selection=lambda: "DEFAULT")
+    t = Task(game=g, name="m", unattended=True, fomod_choices=[{"name": "S"}])
+    assert dm._choose(t, prepared) == "SELECTION" and seen["choices"] == [{"name": "S"}]
+    t2 = Task(game=g, name="m", unattended=True)
+    assert dm._choose(t2, SimpleNamespace(kind="variants", default_selection=lambda: "DEFAULT")) == "DEFAULT"
+
+
+def test_mod_gallery_and_author_fields():
+    from decknxmods.nexus import _norm_mod, fmt_date, gallery_urls, vtag
+    mod = _norm_mod({"modId": 5, "name": "N", "author": "Au", "uploader": {"name": "Up"}, "version": "1",
+                     "updatedAt": "2026-05-17T19:12:46Z", "createdAt": "2025-06-02T00:00:00Z",
+                     "pictureUrl": "https://staticdelivery.nexusmods.com/mods/1/images/5/5-1-2.jpg",
+                     "thumbnailLargeUrl": "https://images.nexusmods.com/mod-images/1/t/large/5/5-1-2.jpg",
+                     "description": "[img]https://i.ibb.co/x/shot1.png[/img] <img src='https://i.ibb.co/x/shot2.jpg'> "
+                                    "[img]https://i.postimg.cc/p/patreon-button.png[/img]"})
+    assert (mod["author"], mod["uploader"], fmt_date(mod["updated"]), fmt_date(mod["created"])) == \
+        ("Au", "Up", "2026-05-17", "2025-06-02")
+    urls = gallery_urls(mod)
+    assert urls[0].startswith("https://images.nexusmods.com") and "shot1.png" in urls[1] and "shot2.jpg" in urls[2]
+    assert len(urls) == 3                                          # duplicate main picture and donation button dropped
+    assert vtag("1.2") == "v1.2" and vtag("v1.2") == "v1.2" and vtag("") == ""
+
+
+def test_bug_report_labels():
+    from decknxmods.nexus import bug_dict
+    assert bug_dict("t", "open")["status"] == "Open"
+    assert bug_dict("t", "closed", "fixed")["status"] == "Fixed"
+    assert bug_dict("t", "closed", "not_a_bug")["status"] == "Not a bug"
+
+
+def test_steam_keyboard_launch(monkeypatch):
+    from decknxmods import osk
+    calls = []
+    monkeypatch.setattr(osk.subprocess, "Popen", lambda cmd, **kw: calls.append(cmd))
+    monkeypatch.setattr(osk.shutil, "which", lambda n: "/usr/bin/" + n if n in ("steam", "xdg-open") else None)
+    monkeypatch.setattr(osk, "_last_call", 0.0)
+    assert osk.open_keyboard() is True
+    assert calls[-1] == ["steam", "-ifrunning", "steam://open/keyboard"]
+    monkeypatch.setattr(osk.shutil, "which", lambda n: "/usr/bin/xdg-open" if n == "xdg-open" else None)
+    osk.close_keyboard()
+    assert calls[-1] == ["xdg-open", "steam://close/keyboard"]
+    monkeypatch.setenv("SteamGamepadUI", "1")
+    assert osk.gaming_mode()
+    monkeypatch.delenv("SteamGamepadUI")
+    monkeypatch.delenv("GAMESCOPE_WAYLAND_DISPLAY", raising=False)
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "KDE")
+    assert not osk.gaming_mode()
+
+
+def test_text_dialog_takes_typed_text_and_enter():
+    pygame = pytest.importorskip("pygame")
+    from types import SimpleNamespace
+    from decknxmods.ui import base
+    got = []
+    app = SimpleNamespace(inputs=SimpleNamespace(text_mode=False), toast=lambda *a, **k: None,
+                          pop=lambda s: got.append("closed"))
+    d = base.TextInputDialog(app, "Search", "ab", got.append)
+    d.handle_text("cd")
+    d.handle_key(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_BACKSPACE, mod=0))
+    d.handle_key(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN, mod=0))
+    assert "abc" in got

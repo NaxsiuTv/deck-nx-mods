@@ -49,6 +49,7 @@ class App:
         self.layout()
         self.inputs = InputMapper()
         self.games = []
+        self.pending_collection: dict[tuple[str, int, int], tuple] = {}   # (game, mod, file) -> (collection slug, FOMOD choices)
         self.reload_games()
         self.stack = []
         self.toasts: list[tuple[str, str, float]] = []
@@ -118,7 +119,7 @@ class App:
 
     def reload_games(self) -> None:
         from .games import load_games
-        self.games = load_games()
+        self.games = load_games(self.settings.extra_library_paths, self.settings.show_all_games)
 
     def library_paths(self) -> list[str]:
         from . import steam
@@ -260,11 +261,13 @@ class App:
 
         def go(res):
             mod, f = res
+            slug_, choices = self.pending_collection.pop((game.id, link.mod_id, link.file_id), ("", None))
             self.downloads.submit(Task(game=game, name=mod.get("name") or f"Mod {link.mod_id}",
                                        mod_id=link.mod_id, file_id=link.file_id,
                                        file_name=f.get("name", ""), version=f.get("version", ""),
                                        thumbnail=mod.get("thumbnail", ""), nxm_key=link.key,
-                                       nxm_expires=link.expires))
+                                       nxm_expires=link.expires,
+                                       collection=slug_, unattended=bool(slug_), fomod_choices=choices))
             self.toast(f"Downloading from nxm://: {mod.get('name') or link.mod_id}", "info")
 
         from .ui.screens import run_async
@@ -302,9 +305,12 @@ class App:
                 elif ev.type == pg.TEXTINPUT and self.inputs.text_mode:
                     top.handle_text(ev.text)
                 else:
-                    if ev.type == pg.KEYDOWN and self.inputs.text_mode:
+                    typed = ev.type == pg.KEYDOWN and self.inputs.text_mode
+                    if typed:
                         top.handle_key(ev)
-                    for action in self.inputs.handle(ev):
+                    # Enter / Esc belong to the text dialog (Steam's keyboard sends them): never also map them to A / B
+                    swallow = typed and ev.key in (pg.K_RETURN, pg.K_KP_ENTER, pg.K_ESCAPE)
+                    for action in ([] if swallow else self.inputs.handle(ev)):
                         pg.mouse.set_visible(False)
                         self.stack[-1].handle_action(action)
                     if not self.running or not self.stack:
@@ -379,12 +385,20 @@ def _selftest() -> int:
     print("archive tools:", archives.external_tools())
     gl = games.load_games()
     assert {g.id for g in gl} >= {"stellarblade", "witcher3"}, "built-in profiles missing"
+    assert len(games.catalog_games()) >= 15, "game catalog missing"
     app = App(headless=True)
     g = app.games[0]
     sample = {"mod_id": 1, "name": "Test", "thumbnail": "", "downloads": 10, "endorsements": 2,
               "author": "x", "adult": False}
     from .ui import extra, gamescreen
+    from .ui.collection import CollectionScreen
+    col_sample = {"slug": "cdj7fh", "name": "Sample collection", "author": "x", "mod_count": 1, "size": 1,
+                  "mods": [{"mod_id": 1, "file_id": 2, "name": "Mod", "version": "1.0", "size": 5, "optional": False}]}
     builders = [
+        lambda: base.TextInputDialog(app, "Search mods", "abc", lambda v: None),
+        lambda: extra.GalleryViewer(app, "Pictures", ["", ""]),
+        lambda: extra.TextViewer(app, "Title", "sub", "text " * 400, "https://example.com"),
+        lambda: CollectionScreen(app, g, "cdj7fh", "residentevil42023", col_sample),
         lambda: screens.SettingsScreen(app),
         lambda: extra.ReportScreen(app),
         lambda: screens.GameFormScreen(app, g),

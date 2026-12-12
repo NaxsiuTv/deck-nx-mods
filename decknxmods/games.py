@@ -25,7 +25,10 @@ class GameProfile:
     steam_dir_names: list = field(default_factory=list)
     load_order: str = ""                     # "" | "pak_prefix" (UE paks) | "witcher3" (mods.settings priorities)
     game_path: str = ""                      # manual override of the detected game folder
+    shared_mod_dir: bool = False             # mods folder also holds base-game files (e.g. Skyrim "Data"): never scan/wipe it
+    prefix_root: str = ""                    # mods live in the Proton prefix (relative to drive_c), e.g. Baldur's Gate 3
     builtin: bool = False
+    catalog: bool = False                    # from the built-in catalog (shown only when installed)
 
     @classmethod
     def from_dict(cls, d: dict, builtin: bool = False) -> "GameProfile":
@@ -46,13 +49,27 @@ class GameProfile:
     def to_dict(self) -> dict:
         d = asdict(self)
         d.pop("builtin", None)
+        d.pop("catalog", None)
+        for k in ("shared_mod_dir", "prefix_root"):      # keep user files tidy: only write non-defaults
+            if not d.get(k):
+                d.pop(k, None)
         return d
 
-    def game_dir(self, extra_paths: list | None = None) -> str | None:
+    def install_dir(self, extra_paths: list | None = None) -> str | None:
+        """The game's own folder (what Steam reports as installed)."""
         if self.game_path:
             p = os.path.expanduser(self.game_path)
             return p if os.path.isdir(p) else None
         return steam.find_game_dir(self.steam_appid, self.steam_dir_names, extra_paths)
+
+    def game_dir(self, extra_paths: list | None = None) -> str | None:
+        """Folder that mod paths are relative to (the game folder, or the Proton-prefix folder for prefix_root games)."""
+        root = self.install_dir(extra_paths)
+        if root and self.prefix_root and self.steam_appid:
+            lib = os.path.dirname(os.path.dirname(root))
+            p = os.path.join(lib, "compatdata", str(self.steam_appid), "pfx", "drive_c", *self.prefix_root.split("/"))
+            return p if os.path.isdir(p) else None
+        return root
 
     def mods_dir(self, extra_paths: list | None = None) -> str | None:
         root = self.game_dir(extra_paths)
@@ -64,21 +81,37 @@ def slugify(text: str) -> str:
     return s or "game"
 
 
-def _load_file(path: str, builtin: bool) -> list[GameProfile]:
+def _load_file(path: str, builtin: bool, catalog: bool = False) -> list[GameProfile]:
     raw = config.read_json(path, {})
     items = raw.get("games", []) if isinstance(raw, dict) else raw if isinstance(raw, list) else []
     out = []
     for item in items:
         if isinstance(item, dict) and (item.get("id") or item.get("name")):
             try:
-                out.append(GameProfile.from_dict(item, builtin=builtin))
+                g = GameProfile.from_dict(item, builtin=builtin)
+                g.catalog = catalog
+                out.append(g)
             except TypeError:
                 continue
     return out
 
 
-def load_games() -> list[GameProfile]:
+def catalog_games() -> list[GameProfile]:
+    """Every game in the built-in catalog (data/catalog.json), installed or not."""
+    return _load_file(config.data_path("catalog.json"), builtin=True, catalog=True)
+
+
+def load_games(extra_paths: list | None = None, show_all: bool = False) -> list[GameProfile]:
+    """Always-on built-ins + the user's games + catalog games that are installed in a Steam library.
+
+    `show_all` lists the whole catalog even for games that are not installed.
+    """
     games = {g.id: g for g in _load_file(config.data_path("games.json"), builtin=True)}
+    for g in catalog_games():
+        if g.id in games:
+            continue
+        if show_all or g.install_dir(extra_paths):
+            games[g.id] = g
     for g in _load_file(config.USER_GAMES_FILE, builtin=False):
         if g.id in games:
             g.builtin = True  # user override of a built-in profile

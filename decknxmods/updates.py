@@ -62,7 +62,7 @@ def find_update(mod: InstalledMod, files: list[dict]) -> UpdateInfo | None:
                 return UpdateInfo(mod, latest, latest["version"], "newer file version")
         return None
     if mod.version and latest["version"] and newer_version(latest["version"], mod.version):
-        return UpdateInfo(mod, latest, latest["version"], "nowsza wersja")
+        return UpdateInfo(mod, latest, latest["version"], "newer version")
     return None
 
 

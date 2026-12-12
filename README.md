@@ -30,6 +30,29 @@ built-in controls, any number of external pads, or the touch screen alone.
 - **`nxm://` links** - the "Mod Manager Download" button on Nexus (Desktop Mode) hands the file to the running
   app (this is the way to install with a Free account).
 
+### New in 0.4.0
+
+- **Nexus Collections** - a **Collections** tab in every game (browse, search, sort) plus **Y > link / code** to open a
+  collection from a `nexusmods.com/.../collections/<slug>` link or just its slug (for example `cdj7fh`). The
+  collection page shows name, author, number of mods, total size, description and every mod in it.
+  **Install Collection** (magenta) reads the revision manifest (`collection.json`: modId, fileId, version and the
+  saved FOMOD choices), then queues every mod through the normal download queue, so *Parallel downloads*,
+  *Download-ahead* and *Disk Safety* all apply. Optional mods are offered separately. With a **Free** account
+  (no direct downloads) the page lists the archives and a **Get** button opens each mod's "Mod Manager Download"
+  (`nxm://`); the file is installed and added to the collection automatically.
+- **Collections in My Mods** - installed collections appear as one expandable card (installed / enabled counters,
+  **Enable all / Disable all**, **Uninstall**). Their mods are skipped by the single-mod update check.
+- **Mod details** - picture gallery (swipe, arrows, tap for full screen), *Last updated*, *Created by* and
+  *Uploaded by* above the description, and a **Bugs** tab. Collections show their real bug reports (title, status
+  Open / Fixed / Not a bug, revision, replies, last activity, tap to read).
+- **Steam's native keyboard** - tapping a text field in Gaming Mode opens Steam's on-screen keyboard
+  (`steam://open/keyboard`); the characters arrive as normal text events. In Desktop Mode, just type.
+- **Game catalog** - Resident Evil 4 (2023), Cyberpunk 2077, Baldur's Gate 3, Skyrim Special Edition, Fallout 4,
+  Starfield, Hogwarts Legacy, Elden Ring, Red Dead Redemption 2, Stardew Valley, Monster Hunter: World, Palworld,
+  Sekiro, Final Fantasy VII Remake and Clair Obscur: Expedition 33. A game appears on the home screen by itself as
+  soon as Steam reports it installed (`appmanifest_*.acf`, including SD cards); *Settings > Show every supported
+  game* lists all of them.
+
 ### Settings
 
 Two-column layout: categories on the left, options with short descriptions on the right.
@@ -52,10 +75,31 @@ Two-column layout: categories on the left, options with short descriptions on th
 
 ### Built-in games
 
+Stellar Blade and The Witcher 3 are always listed. The rest of the catalog (`decknxmods/data/catalog.json`) shows
+up when the game is installed:
+
 | Game | Steam AppID | Nexus domain | Mods folder |
 |---|---|---|---|
 | Stellar Blade | 3489700 | `stellarblade` | `SB/Content/Paks/~mods` |
 | The Witcher 3: Wild Hunt | 292030 | `witcher3` | `mods` |
+| Resident Evil 4 (2023) | 2050650 | `residentevil42023` | `natives` (+ `reframework`) |
+| Cyberpunk 2077 | 1091500 | `cyberpunk2077` | `archive/pc/mod` |
+| Baldur's Gate 3 | 1086940 | `baldursgate3` | `Mods` in the Proton prefix (after the first launch) |
+| Skyrim Special Edition | 489830 | `skyrimspecialedition` | `Data` |
+| Fallout 4 | 377160 | `fallout4` | `Data` |
+| Starfield | 1716740 | `starfield` | `Data` |
+| Hogwarts Legacy | 990080 | `hogwartslegacy` | `Phoenix/Content/Paks/~mods` |
+| Elden Ring | 1245620 | `eldenring` | `Game/mods` |
+| Red Dead Redemption 2 | 1174180 | `reddeadredemption2` | `lml` |
+| Stardew Valley | 413150 | `stardewvalley` | `Mods` |
+| Monster Hunter: World | 582010 | `monsterhunterworld` | `nativePC` |
+| Palworld | 1623730 | `palworld` | `Pal/Content/Paks/~mods` |
+| Sekiro: Shadows Die Twice | 814380 | `sekiro` | `mods` |
+| Final Fantasy VII Remake | 1462040 | `finalfantasy7remake` | `End/Content/Paks/~mods` |
+| Clair Obscur: Expedition 33 | 1903340 | `clairobscurexpedition33` | `Sandfall/Content/Paks/~mods` |
+
+Folders that also contain base-game files (`Data`, `nativePC`) are marked `shared_mod_dir`: DeckNxMods never scans
+or wipes them. Mod loaders (SMAPI, REFramework, Mod Engine, script extenders, ...) are not installed for you.
 
 ## Installing on a Steam Deck
 
@@ -117,6 +161,8 @@ In the app: the **Add a game** tile (or **X** on a game to edit it). Or by hand 
 | `wrap_markers` | in `root` mode: a folder (for example `content`) that must exist inside the mod folder - it is created if missing |
 | `load_order` | `pak_prefix`, `witcher3` or empty - how load order is applied |
 | `game_path` | manual game path (empty = detect through Steam) |
+| `shared_mod_dir` | `true` if the mods folder also holds base-game files (it is then never scanned or wiped) |
+| `prefix_root` | mods live in the Proton prefix, path relative to `drive_c` (for example Baldur's Gate 3) |
 
 An entry with the same `id` as a built-in profile overrides it.
 
@@ -156,6 +202,11 @@ Esc (B), F3 (X), F4 (Y), PgUp / PgDn (LB / RB), F10 (MENU), F9 (VIEW).
   read-only `github_token` in `settings.json` (there is no field for it in the UI). The update is a package
   downloaded to `~/Downloads` that you install with `install.sh`.
 - Conflicts are detected by file path; the contents of `.pak` files are not compared.
+- The public Nexus API has no per-mod picture list or bug reports. The gallery shows the mod's main picture plus
+  the screenshots embedded in its description, and a mod's **Bugs** tab links to the bug list on nexusmods.com.
+  Collection bug reports are real in-app data. The collection manifest (FOMOD choices) needs an API key; without it
+  the defaults are used.
+- Mod-specific catalog notes (load orders, loaders) are best effort and untested on a real Steam Deck.
 - Not tested on a physical Steam Deck; Nexus-account features need a real API key.
 
 ## License

@@ -416,6 +416,43 @@ class FomodWizard:
             self.advance()
         return self
 
+    def apply_choices(self, options: list) -> int:
+        """Replay the FOMOD choices saved in a Nexus Collection (`choices.options` of collection.json).
+
+        Steps and groups are matched by name, plugins by name (their index is only a fallback).
+        Groups the collection does not mention keep their defaults. Returns the number of matched steps.
+        """
+        by_step = {str(o.get("name")): o for o in options or [] if isinstance(o, dict)}
+        matched = 0
+        guard = len(self.cfg.steps) + 2
+        while not self.done and guard > 0:
+            guard -= 1
+            opt = by_step.get(self.step.name)
+            if opt is not None:
+                matched += 1
+                groups = {str(g.get("name")): g for g in opt.get("groups", []) if isinstance(g, dict)}
+                chosen: set = set()
+                for gi, g in enumerate(self.step.groups):
+                    spec = groups.get(g.name)
+                    if spec is None:
+                        chosen |= {k for k in self.sel.get(self.cur, set()) if k[0] == gi}
+                        continue
+                    wanted = [c for c in spec.get("choices", []) if isinstance(c, dict)]
+                    names = {str(c.get("name")) for c in wanted}
+                    pick = {pi for pi, pl in enumerate(g.plugins) if pl.name in names}
+                    if not pick and wanted:                          # names changed: fall back to indexes
+                        pick = {c["idx"] for c in wanted if isinstance(c.get("idx"), int)
+                                and 0 <= c["idx"] < len(g.plugins)}
+                    for pi in range(len(g.plugins)):
+                        if g.gtype == "SelectAll" or self.plugin_type(gi, pi) == "Required":
+                            pick.add(pi)
+                    if g.gtype in ("SelectExactlyOne", "SelectAtMostOne") and len(pick) > 1:
+                        pick = {sorted(pick)[0]}
+                    chosen |= {(gi, pi) for pi in pick}
+                self.sel[self.cur] = chosen
+            self.advance()
+        return matched
+
     def apply(self, dest: str) -> list[str]:
         # only selections of steps that were actually visited count
         visited = set(self.history) | ({self.cur} if 0 <= self.cur < len(self.cfg.steps) else set())

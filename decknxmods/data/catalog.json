@@ -1,0 +1,270 @@
+{
+  "_comment": "Built-in catalog of popular moddable games. A game appears on the home screen when it is installed in a detected Steam library (or when 'Show every supported game' is on).",
+  "games": [
+    {
+      "id": "residentevil42023",
+      "name": "Resident Evil 4 (2023)",
+      "steam_appid": "2050650",
+      "nexus_domain": "residentevil42023",
+      "mod_path": "natives",
+      "install_mode": "root",
+      "game_root_markers": [
+        "natives",
+        "reframework"
+      ],
+      "strip_prefixes": [],
+      "wrap_markers": [],
+      "steam_dir_names": [
+        "RESIDENT EVIL 4 BIOHAZARD RE4"
+      ]
+    },
+    {
+      "id": "cyberpunk2077",
+      "name": "Cyberpunk 2077",
+      "steam_appid": "1091500",
+      "nexus_domain": "cyberpunk2077",
+      "mod_path": "archive/pc/mod",
+      "install_mode": "root",
+      "game_root_markers": [
+        "archive",
+        "bin",
+        "r6",
+        "red4ext",
+        "engine",
+        "mods"
+      ],
+      "strip_prefixes": [],
+      "wrap_markers": [],
+      "steam_dir_names": [
+        "Cyberpunk 2077"
+      ]
+    },
+    {
+      "id": "baldursgate3",
+      "name": "Baldur's Gate 3",
+      "steam_appid": "1086940",
+      "nexus_domain": "baldursgate3",
+      "mod_path": "Mods",
+      "install_mode": "root",
+      "game_root_markers": [
+        "Mods"
+      ],
+      "strip_prefixes": [],
+      "wrap_markers": [],
+      "steam_dir_names": [
+        "Baldurs Gate 3"
+      ],
+      "prefix_root": "users/steamuser/AppData/Local/Larian Studios/Baldur's Gate 3"
+    },
+    {
+      "id": "skyrimspecialedition",
+      "name": "Skyrim Special Edition",
+      "steam_appid": "489830",
+      "nexus_domain": "skyrimspecialedition",
+      "mod_path": "Data",
+      "install_mode": "root",
+      "game_root_markers": [
+        "Data"
+      ],
+      "strip_prefixes": [],
+      "wrap_markers": [],
+      "steam_dir_names": [
+        "Skyrim Special Edition"
+      ],
+      "shared_mod_dir": true
+    },
+    {
+      "id": "fallout4",
+      "name": "Fallout 4",
+      "steam_appid": "377160",
+      "nexus_domain": "fallout4",
+      "mod_path": "Data",
+      "install_mode": "root",
+      "game_root_markers": [
+        "Data"
+      ],
+      "strip_prefixes": [],
+      "wrap_markers": [],
+      "steam_dir_names": [
+        "Fallout 4"
+      ],
+      "shared_mod_dir": true
+    },
+    {
+      "id": "starfield",
+      "name": "Starfield",
+      "steam_appid": "1716740",
+      "nexus_domain": "starfield",
+      "mod_path": "Data",
+      "install_mode": "root",
+      "game_root_markers": [
+        "Data"
+      ],
+      "strip_prefixes": [],
+      "wrap_markers": [],
+      "steam_dir_names": [
+        "Starfield"
+      ],
+      "shared_mod_dir": true
+    },
+    {
+      "id": "hogwartslegacy",
+      "name": "Hogwarts Legacy",
+      "steam_appid": "990080",
+      "nexus_domain": "hogwartslegacy",
+      "mod_path": "Phoenix/Content/Paks/~mods",
+      "install_mode": "subfolder",
+      "game_root_markers": [
+        "Phoenix"
+      ],
+      "strip_prefixes": [
+        "~mods"
+      ],
+      "wrap_markers": [],
+      "steam_dir_names": [
+        "Hogwarts Legacy"
+      ],
+      "load_order": "pak_prefix"
+    },
+    {
+      "id": "eldenring",
+      "name": "Elden Ring",
+      "steam_appid": "1245620",
+      "nexus_domain": "eldenring",
+      "mod_path": "Game/mods",
+      "install_mode": "root",
+      "game_root_markers": [
+        "Game"
+      ],
+      "strip_prefixes": [],
+      "wrap_markers": [],
+      "steam_dir_names": [
+        "ELDEN RING"
+      ]
+    },
+    {
+      "id": "reddeadredemption2",
+      "name": "Red Dead Redemption 2",
+      "steam_appid": "1174180",
+      "nexus_domain": "reddeadredemption2",
+      "mod_path": "lml",
+      "install_mode": "root",
+      "game_root_markers": [
+        "lml",
+        "plugins",
+        "scripts"
+      ],
+      "strip_prefixes": [],
+      "wrap_markers": [],
+      "steam_dir_names": [
+        "Red Dead Redemption 2"
+      ]
+    },
+    {
+      "id": "stardewvalley",
+      "name": "Stardew Valley",
+      "steam_appid": "413150",
+      "nexus_domain": "stardewvalley",
+      "mod_path": "Mods",
+      "install_mode": "root",
+      "game_root_markers": [
+        "Mods"
+      ],
+      "strip_prefixes": [],
+      "wrap_markers": [],
+      "steam_dir_names": [
+        "Stardew Valley"
+      ]
+    },
+    {
+      "id": "monsterhunterworld",
+      "name": "Monster Hunter: World",
+      "steam_appid": "582010",
+      "nexus_domain": "monsterhunterworld",
+      "mod_path": "nativePC",
+      "install_mode": "root",
+      "game_root_markers": [
+        "nativePC"
+      ],
+      "strip_prefixes": [],
+      "wrap_markers": [],
+      "steam_dir_names": [
+        "Monster Hunter World"
+      ],
+      "shared_mod_dir": true
+    },
+    {
+      "id": "palworld",
+      "name": "Palworld",
+      "steam_appid": "1623730",
+      "nexus_domain": "palworld",
+      "mod_path": "Pal/Content/Paks/~mods",
+      "install_mode": "subfolder",
+      "game_root_markers": [
+        "Pal"
+      ],
+      "strip_prefixes": [
+        "~mods"
+      ],
+      "wrap_markers": [],
+      "steam_dir_names": [
+        "Palworld"
+      ],
+      "load_order": "pak_prefix"
+    },
+    {
+      "id": "sekiro",
+      "name": "Sekiro: Shadows Die Twice",
+      "steam_appid": "814380",
+      "nexus_domain": "sekiro",
+      "mod_path": "mods",
+      "install_mode": "root",
+      "game_root_markers": [
+        "mods"
+      ],
+      "strip_prefixes": [],
+      "wrap_markers": [],
+      "steam_dir_names": [
+        "Sekiro"
+      ]
+    },
+    {
+      "id": "finalfantasy7remake",
+      "name": "Final Fantasy VII Remake",
+      "steam_appid": "1462040",
+      "nexus_domain": "finalfantasy7remake",
+      "mod_path": "End/Content/Paks/~mods",
+      "install_mode": "subfolder",
+      "game_root_markers": [
+        "End"
+      ],
+      "strip_prefixes": [
+        "~mods"
+      ],
+      "wrap_markers": [],
+      "steam_dir_names": [
+        "FINAL FANTASY VII REMAKE"
+      ],
+      "load_order": "pak_prefix"
+    },
+    {
+      "id": "clairobscurexpedition33",
+      "name": "Clair Obscur: Expedition 33",
+      "steam_appid": "1903340",
+      "nexus_domain": "clairobscurexpedition33",
+      "mod_path": "Sandfall/Content/Paks/~mods",
+      "install_mode": "subfolder",
+      "game_root_markers": [
+        "Sandfall"
+      ],
+      "strip_prefixes": [
+        "~mods"
+      ],
+      "wrap_markers": [],
+      "steam_dir_names": [
+        "Expedition 33"
+      ],
+      "load_order": "pak_prefix"
+    }
+  ]
+}

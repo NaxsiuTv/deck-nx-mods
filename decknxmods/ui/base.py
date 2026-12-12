@@ -1,4 +1,4 @@
-"""Screen base class (header with touch Back button, slim footer, kinetic scrolling), dialogs, on-screen keyboard."""
+"""Screen base class (header with touch Back button, slim footer, kinetic scrolling), dialogs, text input (Steam keyboard)."""
 from __future__ import annotations
 
 import math
@@ -8,7 +8,7 @@ import time
 
 import pygame
 
-from .. import config
+from .. import config, osk
 from . import gfx
 from . import input as inp
 from .gfx import W, H, HEADER_H, FOOTER_H
@@ -257,17 +257,7 @@ def confirm(app, title: str, text: str, on_yes, yes: str = "Yes", no: str = "No"
     app.push(MenuDialog(app, title, [(yes, on_yes), (no, None)], message=text, selected=1))
 
 
-# ================================================================ on-screen keyboard
-_ROWS = [
-    ("1234567890-=", "!@#$%^&*()_+"),
-    ("qwertyuiop[]", "QWERTYUIOP{}"),
-    ("asdfghjkl;'/", "ASDFGHJKL:\"?"),
-    ("zxcvbnm,.~\\|", "ZXCVBNM<>`^&"),
-]
-_SPECIAL = [("Shift", "shift", 2), ("Space", "space", 3), ("Delete", "back", 2),
-            ("Paste", "paste", 2), ("Done", "done", 3)]
-
-
+# ================================================================ text input (Steam keyboard)
 def read_clipboard() -> str:
     try:
         if not pygame.scrap.get_init():
@@ -292,9 +282,16 @@ def read_clipboard() -> str:
     return ""
 
 
-class KeyboardDialog(Screen):
-    """Gamepad / touch on-screen keyboard. Physical keyboard and Steam's OSK also work."""
+
+
+class TextInputDialog(Screen):
+    """Text entry that uses Steam's native keyboard in Gaming Mode and the physical keyboard elsewhere.
+
+    The dialog only shows the field and a few buttons at the top of the screen, so Steam's keyboard
+    (which covers the lower half) never hides it. Typed text arrives as `TEXTINPUT` / `KEYDOWN`.
+    """
     overlay = True
+    BUTTONS = ("keyboard", "paste", "clear", "done")
 
     def __init__(self, app, title: str, initial: str, on_done, secret: bool = False,
                  placeholder: str = "", max_len: int = 512, help_text: str = ""):
@@ -307,17 +304,12 @@ class KeyboardDialog(Screen):
         self.placeholder = placeholder
         self.help_text = help_text
         self.max_len = max_len
-        self.shift = False
-        self.row, self.col = 1, 0
-        self.keys = self._layout()
+        self.focus = 3                              # "done"
+        self._auto_open = osk.gaming_mode()
+        self._field = pygame.Rect(0, 0, 1, 1)
+        self.buttons = [b for b in self.BUTTONS if b != "keyboard" or osk.available()]
 
-    def _layout(self):
-        rows = []
-        for lower, upper in _ROWS:
-            rows.append([(lower[i], upper[i], 1) for i in range(len(lower))])
-        rows.append([(label, val, span) for label, val, span in _SPECIAL])
-        return rows
-
+    # ------------------------------------------------------------ lifecycle
     def on_enter(self) -> None:
         self.app.inputs.text_mode = True
         try:
@@ -331,45 +323,18 @@ class KeyboardDialog(Screen):
             pygame.key.stop_text_input()
         except Exception:  # noqa: BLE001
             pass
+        if osk.gaming_mode():
+            osk.close_keyboard()
         super().close()
 
     def hints(self):
-        return [("A", "Type"), ("MENU", "Done"), ("B", "Cancel")]
+        return [("A", "Keyboard"), ("MENU", "Done"), ("B", "Cancel")]
 
-    def _span_start(self, row: int, idx: int) -> int:
-        return sum(k[2] for k in self.keys[row][:idx])
-
-    def _move_vertical(self, d: int) -> None:
-        center = self._span_start(self.row, self.col) + self.keys[self.row][self.col][2] / 2
-        self.row = (self.row + d) % len(self.keys)
-        pos = 0
-        for i, k in enumerate(self.keys[self.row]):
-            if pos <= center < pos + k[2] or i == len(self.keys[self.row]) - 1:
-                self.col = i
-                break
-            pos += k[2]
-
-    def _press(self, row: int, col: int) -> None:
-        lower, upper, span = self.keys[row][col]
-        if row == len(self.keys) - 1:
-            if upper == "shift":
-                self.shift = not self.shift
-            elif upper == "space":
-                self._insert(" ")
-            elif upper == "back":
-                self.value = self.value[:-1]
-            elif upper == "paste":
-                clip = read_clipboard().strip()
-                if clip:
-                    self._insert(clip)
-                else:
-                    self.app.toast("Clipboard is empty", "warn")
-            elif upper == "done":
-                self._finish()
-            return
-        self._insert(upper if self.shift else lower)
-        if self.shift and lower.isalpha():
-            self.shift = False
+    # -------------------------------------------------------------- actions
+    def open_keyboard(self) -> None:
+        if osk.gaming_mode() or osk.available():
+            if not osk.open_keyboard():
+                self.app.toast("Could not open the Steam keyboard", "warn")
 
     def _insert(self, s: str) -> None:
         self.value = (self.value + s)[: self.max_len]
@@ -378,23 +343,31 @@ class KeyboardDialog(Screen):
         self.close()
         self.on_done(self.value)
 
+    def _activate(self, name: str) -> None:
+        if name == "keyboard":
+            self.open_keyboard()
+        elif name == "paste":
+            clip = read_clipboard().strip()
+            if clip:
+                self._insert(clip)
+            else:
+                self.app.toast("Clipboard is empty", "warn")
+        elif name == "clear":
+            self.value = ""
+        elif name == "done":
+            self._finish()
+
     def handle_action(self, a: str) -> None:
-        if a == inp.UP:
-            self._move_vertical(-1)
-        elif a == inp.DOWN:
-            self._move_vertical(1)
-        elif a == inp.LEFT:
-            self.col = (self.col - 1) % len(self.keys[self.row])
+        if a == inp.LEFT:
+            self.focus = (self.focus - 1) % len(self.buttons)
         elif a == inp.RIGHT:
-            self.col = (self.col + 1) % len(self.keys[self.row])
+            self.focus = (self.focus + 1) % len(self.buttons)
         elif a == inp.A:
-            self._press(self.row, self.col)
+            self._activate(self.buttons[self.focus])
         elif a == inp.X:
             self.value = self.value[:-1]
         elif a == inp.Y:
-            self._insert(" ")
-        elif a in (inp.LB, inp.RB):
-            self.shift = not self.shift
+            self.open_keyboard()
         elif a == inp.START:
             self._finish()
         elif a == inp.SELECT:
@@ -408,12 +381,31 @@ class KeyboardDialog(Screen):
     def handle_key(self, ev) -> None:
         if ev.key == pygame.K_BACKSPACE:
             self.value = self.value[:-1]
+        elif ev.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+            self._finish()
+        elif ev.key == pygame.K_ESCAPE:
+            self.close()
         elif ev.key == pygame.K_v and (ev.mod & pygame.KMOD_CTRL):
             self._insert(read_clipboard().strip())
 
+    def update(self, dt: float) -> None:
+        if self._auto_open and self.t > 0.35:         # let the dialog appear first, then raise Steam's keyboard
+            self._auto_open = False
+            self.open_keyboard()
+
+    # ----------------------------------------------------------------- draw
+    def _button(self, surf, rect, label, focused, primary=False) -> None:
+        gfx.rrect(surf, (gfx.ACCENT_DIM if focused else gfx.ACCENT) if primary
+                  else (gfx.PANEL_HI if focused else gfx.BG2), rect, 12)
+        if not primary:
+            gfx.rrect(surf, gfx.LINE, rect, 12, width=1)
+        if focused:
+            gfx.focus_ring(surf, rect, self.t, 12)
+        gfx.text(surf, label, rect.center, 20, gfx.TEXT, bold=True, anchor="center")
+
     def draw(self, surf) -> None:
-        gfx.alpha_fill(surf, (0, 0, 0), (0, 0, W, H), 205)
-        box = pygame.Rect(48, 40, W - 96, H - 80)
+        gfx.alpha_fill(surf, (0, 0, 0), (0, 0, W, H), 190)
+        box = pygame.Rect(48, 36, W - 96, 330)
         gfx.card(surf, box, False, 18)
         back = pygame.Rect(box.x + 20, box.y + 16, 118, gfx.BTN_H)
         gfx.rrect(surf, gfx.PANEL_HI, back, 12)
@@ -427,11 +419,18 @@ class KeyboardDialog(Screen):
             gfx.rrect(surf, gfx.LINE, rv, 12, width=1)
             gfx.text(surf, "Hide" if self.reveal else "Show", rv.center, 19, bold=True, anchor="center")
             self.add_hit(rv, lambda: setattr(self, "reveal", not self.reveal))
-        if self.help_text:
-            gfx.text(surf, self.help_text, (box.x + 32, box.y + 80), 16, gfx.DIM, max_w=box.w - 64)
-        field = pygame.Rect(box.x + 32, box.y + 108, box.w - 64, 60)
+        hint = self.help_text or ("Type with the Steam keyboard, or use a physical keyboard."
+                                  if osk.gaming_mode() else "Type with your keyboard, or paste.")
+        gfx.text(surf, hint, (box.x + 32, box.y + 84), 17, gfx.DIM, max_w=box.w - 64)
+        field = pygame.Rect(box.x + 32, box.y + 118, box.w - 64, 64)
+        self._field = field
         gfx.rrect(surf, gfx.BG, field, 12)
         gfx.rrect(surf, gfx.ACCENT, field, 12, width=2)
+        self.add_hit(field, self.open_keyboard)             # tapping the field raises Steam's keyboard
+        try:
+            pygame.key.set_text_input_rect(gfx.R(field))    # hint for the system keyboard placement
+        except Exception:  # noqa: BLE001
+            pass
         shown = self.value
         if self.secret and not self.reveal and shown:
             shown = "*" * max(0, len(shown) - 4) + shown[-4:]
@@ -447,36 +446,20 @@ class KeyboardDialog(Screen):
         if int(self.t * 2) % 2 == 0:
             gfx.line(surf, gfx.ACCENT, (cx, field.y + 14), (cx, field.bottom - 14), 2)
 
-        unit_w = (box.w - 64 - 11 * 8) / 12
-        key_h = 62
-        y = field.bottom + 22
-        for ri, row in enumerate(self.keys):
-            x = box.x + 32
-            for ci, (lower, upper, span) in enumerate(row):
-                w = unit_w * span + 8 * (span - 1)
-                r = pygame.Rect(int(x), y, int(w), key_h)
-                focused = ri == self.row and ci == self.col
-                special = ri == len(self.keys) - 1
-                active = special and upper == "shift" and self.shift
-                if special and upper == "done":
-                    col = gfx.ACCENT_DIM if focused else gfx.ACCENT
-                else:
-                    col = gfx.ACCENT_DIM if active else (gfx.PANEL_HI if focused else gfx.BG2)
-                gfx.rrect(surf, col, r, 10)
-                if not (special and upper == "done"):
-                    gfx.rrect(surf, gfx.LINE, r, 10, width=1)
-                if focused:
-                    gfx.focus_ring(surf, r, self.t, 10)
-                label = lower if special else (upper if self.shift else lower)
-                gfx.text(surf, label, r.center, 24 if not special else 20, gfx.TEXT,
-                         bold=not special, anchor="center")
-                self.add_hit(r, (lambda a=ri, b=ci: (setattr(self, "row", a), setattr(self, "col", b),
-                                                     self._press(a, b))))
-                x += w + 8
-            y += key_h + 10
+        labels = {"keyboard": "Steam keyboard", "paste": "Paste", "clear": "Clear", "done": "Done"}
+        n = len(self.buttons)
+        gap = 14
+        bw = (box.w - 64 - gap * (n - 1)) // n
+        for i, name in enumerate(self.buttons):
+            r = pygame.Rect(box.x + 32 + i * (bw + gap), field.bottom + 24, bw, 56)
+            self._button(surf, r, labels[name], i == self.focus, primary=(name == "done"))
+            self.add_hit(r, (lambda nm=name, k=i: (setattr(self, "focus", k), self._activate(nm))))
         hx = box.right - 28
         for btn, label in reversed(self.hints()):
-            lr = gfx.text(surf, label, (hx, box.bottom - 30), 17, gfx.DIM, anchor="midright")
+            lr = gfx.text(surf, label, (hx, box.bottom - 26), 17, gfx.DIM, anchor="midright")
             gw = 26 if btn in gfx.BTN_COLORS else max(36, gfx.text_size(btn, 13, True)[0] + 16)
-            gr = gfx.button_glyph(surf, btn, (lr.left - 10 - gw // 2, box.bottom - 30), 26)
+            gr = gfx.button_glyph(surf, btn, (lr.left - 10 - gw // 2, box.bottom - 26), 26)
             hx = gr.left - 22
+
+
+KeyboardDialog = TextInputDialog       # older call sites

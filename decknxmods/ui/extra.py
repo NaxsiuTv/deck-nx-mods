@@ -7,7 +7,7 @@ import time
 import pygame
 
 from .. import APP_NAME, log
-from ..nexus import files_pl, human_size
+from ..nexus import files_pl, fmt_date, human_size
 from . import gfx
 from . import input as inp
 from .base import MenuDialog, Screen, confirm, message
@@ -507,3 +507,198 @@ class ReportScreen(Screen):
         self.add_hit(eb, self.export)
         gfx.text(surf, f"{APP_NAME}  |  logs: {log.LOG_FILE}", (32, BOTTOM - 36), 14, gfx.FAINT,
                  anchor="midleft", max_w=W - bw - 100)
+
+
+# ================================================================= text viewer
+class TextViewer(Screen):
+    """Scrollable read-only text (bug reports, collection notes) with a Back button and optional web link."""
+
+    def __init__(self, app, title: str, subtitle: str, text: str, url: str = "", url_label: str = "Open on Nexus Mods"):
+        super().__init__(app)
+        self.title, self.subtitle, self.text = title, subtitle, text
+        self.url, self.url_label = url, url_label
+        self.scroll = 0.0
+        self.lines: list[str] | None = None
+
+    def hints(self):
+        h = [("B", "Back")]
+        return ([("A", self.url_label)] + h) if self.url else h
+
+    def handle_action(self, a: str) -> None:
+        if a == inp.B:
+            self.close()
+        elif a == inp.UP:
+            self.scroll = max(0.0, self.scroll - 52)
+        elif a == inp.DOWN:
+            self.scroll += 52
+        elif a in (inp.LB, inp.RB):
+            self.scroll = max(0.0, self.scroll + (-1 if a == inp.LB else 1) * 400)
+        elif a == inp.A and self.url:
+            self.app.open_url(self.url)
+
+    def on_drag(self, dx, dy) -> None:
+        self.scroll = max(0.0, self.scroll - dy)
+
+    def draw(self, surf) -> None:
+        surf.fill(gfx.BG)
+        self.draw_header(surf, self.title, self.subtitle)
+        card = pygame.Rect(32, TOP + 16, W - 64, BOTTOM - TOP - 32 - (64 if self.url else 0))
+        gfx.card(surf, card, False, 14)
+        inner = pygame.Rect(card.x + 24, card.y + 20, card.w - 60, card.h - 40)
+        if self.lines is None:
+            self.lines = gfx.wrap(self.text or "(empty)", 19, inner.w)
+        lh = 28
+        total = len(self.lines) * lh
+        self.scroll = max(0.0, min(self.scroll, max(0, total - inner.h)))
+        clip = gfx.get_clip(surf)
+        gfx.set_clip(surf, inner)
+        first = int(self.scroll // lh)
+        for i in range(first, min(len(self.lines), first + inner.h // lh + 2)):
+            gfx.text(surf, self.lines[i], (inner.x, inner.y + i * lh - int(self.scroll)), 19)
+        gfx.set_clip(surf, clip)
+        gfx.scrollbar(surf, card, self.scroll, total, inner.h, gap=6)
+        if self.url:
+            b = pygame.Rect(card.x, card.bottom + 12, card.w, gfx.BTN_H + 4)
+            gfx.button(surf, b, self.url_label, self.t, primary=True, focused=True, size=20)
+            self.add_hit(b, lambda: self.app.open_url(self.url))
+
+
+# ===================================================================== gallery
+class GalleryViewer(Screen):
+    """Full-screen picture viewer: swipe, arrows, D-pad left / right. A or B closes it."""
+    overlay = True
+
+    def __init__(self, app, title: str, urls: list[str], index: int = 0):
+        super().__init__(app)
+        self.title, self.urls = title, list(urls)
+        self.i = max(0, min(index, len(self.urls) - 1))
+        self._swipe = 0.0
+
+    def hints(self):
+        return [("B", "Close")]
+
+    def go(self, d: int) -> None:
+        if self.urls:
+            self.i = (self.i + d) % len(self.urls)
+
+    def handle_action(self, a: str) -> None:
+        if a in (inp.B, inp.A):
+            self.close()
+        elif a in (inp.LEFT, inp.LB):
+            self.go(-1)
+        elif a in (inp.RIGHT, inp.RB):
+            self.go(1)
+
+    def on_drag(self, dx, dy) -> None:
+        self._swipe += dx
+        if abs(self._swipe) > 90:
+            self.go(-1 if self._swipe > 0 else 1)
+            self._swipe = 0.0
+
+    def pointer_up(self, pos) -> None:
+        self._swipe = 0.0
+        super().pointer_up(pos)
+
+    def draw(self, surf) -> None:
+        surf.fill((6, 7, 9))
+        area = pygame.Rect(16, 76, W - 32, H - 76 - 16)
+        url = self.urls[self.i] if self.urls else ""
+        img = self.app.images.get(url, area.size, cover=False) if url else None
+        if img:
+            gfx.blit_center(surf, img, area.center)
+        elif url and self.app.images.is_loading(url):
+            gfx.spinner(surf, area.center, self.t)
+        else:
+            gfx.text(surf, "Could not load this picture", area.center, 20, gfx.DIM, anchor="center")
+        if url:                                   # warm the neighbours so swiping feels instant
+            for d in (-1, 1):
+                self.app.images.get(self.urls[(self.i + d) % len(self.urls)], area.size, cover=False)
+        gfx.rrect(surf, gfx.BG2, (0, 0, W, 68), 0)
+        back = pygame.Rect(16, 10, 118, gfx.BTN_H)
+        gfx.rrect(surf, gfx.PANEL_HI, back, 12)
+        gfx.rrect(surf, gfx.LINE, back, 12, width=1)
+        gfx.text(surf, "<- Back", back.center, 20, bold=True, anchor="center")
+        self.add_hit(back.inflate(8, 8), self.close)
+        gfx.text(surf, self.title, (back.right + 20, 34), 22, gfx.TEXT, bold=True, anchor="midleft", max_w=W - 420)
+        gfx.text(surf, f"{self.i + 1} / {len(self.urls)}", (W - 24, 34), 20, gfx.DIM, anchor="midright")
+        if len(self.urls) > 1:
+            for side, d in ((16, -1), (W - 16 - 64, 1)):
+                r = pygame.Rect(side, H // 2 - 32, 64, 64)
+                gfx.alpha_fill(surf, (0, 0, 0), r, 150, 32)
+                cx, cy = r.center
+                pts = [(cx + 8 * -d, cy - 14), (cx + 8 * -d, cy + 14), (cx + 8 * d + (0), cy)]
+                gfx.polygon(surf, gfx.ACCENT, pts)
+                self.add_hit(r.inflate(24, 60), (lambda dd=d: self.go(dd)))
+
+
+# ================================================================== bug reports
+class BugList:
+    """Bug reports (title, status, version, replies, last activity) with tap-to-read; used by collections."""
+    ROW_H = 84
+
+    def __init__(self, app, title_prefix: str = "", url: str = ""):
+        self.app, self.url, self.prefix = app, url, title_prefix
+        self.items: list[dict] = []
+        self.sel = 0
+        self.scroll = 0.0
+        self.loading = False
+        self.error = ""
+        self.empty_text = "No bug reports."
+
+    def handle_action(self, a: str) -> bool:
+        if a == inp.UP:
+            self.sel = max(0, self.sel - 1)
+        elif a == inp.DOWN:
+            self.sel = min(max(0, len(self.items) - 1), self.sel + 1)
+        elif a == inp.A and self.items:
+            self.open(self.sel)
+        else:
+            return False
+        return True
+
+    def on_drag(self, dy: float) -> None:
+        self.scroll -= dy
+
+    def open(self, i: int) -> None:
+        b = self.items[i]
+        meta = (f"{b['status']}  |  {b['version'] or 'any version'}  |  {b['replies']} replies  |  "
+                f"reported {fmt_date(b['created'])}" + (f" by {b['author']}" if b["author"] else ""))
+        self.app.push(TextViewer(self.app, b["title"], meta, b["text"] or "(no description)", self.url,
+                                 "Open bug reports on Nexus Mods"))
+
+    def draw(self, surf, rect, t: float, focused: bool, add_hit) -> None:
+        rect = pygame.Rect(rect)
+        if self.loading:
+            gfx.spinner(surf, rect.center, t)
+            return
+        if self.error or not self.items:
+            for i, ln in enumerate(gfx.wrap(self.error or self.empty_text, 18, rect.w - 20, max_lines=5)):
+                gfx.text(surf, ln, (rect.x + 4, rect.y + 8 + i * 26), 18, gfx.ERR if self.error else gfx.DIM)
+            return
+        row_h = self.ROW_H
+        total = len(self.items) * row_h
+        want = self.sel * row_h
+        if want < self.scroll:
+            self.scroll = want
+        elif want + row_h > self.scroll + rect.h:
+            self.scroll = want + row_h - rect.h
+        self.scroll = max(0.0, min(self.scroll, max(0, total - rect.h)))
+        clip = gfx.get_clip(surf)
+        gfx.set_clip(surf, rect)
+        first = int(self.scroll // row_h)
+        for i in range(first, min(len(self.items), first + rect.h // row_h + 2)):
+            b = self.items[i]
+            r = pygame.Rect(rect.x, rect.y + i * row_h - int(self.scroll), rect.w - 14, row_h - 8)
+            add_hit(r, (lambda k=i: (setattr(self, "sel", k), self.open(k))))
+            gfx.card(surf, r, focused and i == self.sel, 12)
+            col = gfx.ACCENT if b["status"] in ("Fixed",) else (gfx.WARN if b["status"] == "Open" else gfx.DIM)
+            chip_w = gfx.text_size(b["status"], 14, True)[0] + 22
+            chip = pygame.Rect(r.right - chip_w - 14, r.y + 12, chip_w, 26)
+            gfx.rrect(surf, gfx.BG, chip, 13)
+            gfx.rrect(surf, col, chip, 13, width=1)
+            gfx.text(surf, b["status"], chip.center, 14, col, bold=True, anchor="center")
+            gfx.text(surf, b["title"], (r.x + 16, r.y + 12), 18, gfx.TEXT, bold=True, max_w=r.w - chip_w - 56)
+            gfx.text(surf, f"{b['version'] or 'any version'}  |  {b['replies']} replies  |  last activity {fmt_date(b['last'])}",
+                     (r.x + 16, r.y + 44), 15, gfx.DIM, max_w=r.w - 32)
+        gfx.set_clip(surf, clip)
+        gfx.scrollbar(surf, rect, self.scroll, total, rect.h, gap=0)

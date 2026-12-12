@@ -8,11 +8,13 @@ import time
 import pygame
 
 from .. import health, log, updates
+from .. import collections as cols
 from ..downloads import Task
-from ..nexus import SORTS, files_pl, human_count, human_size
+from ..nexus import COLLECTION_SORT_LABELS, SORTS, files_pl, human_count, human_size, parse_collection_ref, vtag
 from . import gfx
 from . import input as inp
 from .base import KeyboardDialog, MenuDialog, Screen, confirm, message
+from .collection import CollectionScreen
 from .extra import ModInspectScreen
 from .gfx import W, H, HEADER_H, FOOTER_H
 from .screens import (DownloadsScreen, GameFormScreen, ModDetailScreen, ScrollGrid, run_async,
@@ -21,10 +23,24 @@ from .screens import (DownloadsScreen, GameFormScreen, ModDetailScreen, ScrollGr
 CONTENT_TOP = HEADER_H
 CONTENT_BOTTOM = H - FOOTER_H
 
-TABS = [("browse", "Browse"), ("trending", "Trending"), ("tracked", "Tracked"), ("mine", "My Mods"),
+TABS = [("browse", "Browse"), ("trending", "Trending"), ("tracked", "Tracked"), ("collections", "Collections"),
+        ("mine", "My Mods"),
         ("order", "Load Order"), ("health", "Health"), ("updates", "Updates"), ("local", "Downloaded")]
 LIST_TABS = {"mine", "order", "health", "updates", "local"}
 ROW_H = 76
+
+
+class CollectionRow:
+    """A group header in My Mods: one Nexus Collection and the mods installed from it."""
+
+    def __init__(self, slug: str, info: dict, mods: list):
+        self.slug = slug
+        self.name = info.get("name") or slug
+        self.author = info.get("author", "")
+        self.total = int(info.get("total") or len(mods))
+        self.mods = mods
+        self.installed = len(mods)
+        self.enabled = sum(1 for m in mods if m.enabled)
 
 
 class GameScreen(Screen):
@@ -53,6 +69,8 @@ class GameScreen(Screen):
         self.app_update_state = ""
         self.local_count = 0
         self.order_note = ""
+        self.expanded: set[str] = set()
+        self.col_sort = "downloads"
         self.load()
         self._rescan_external()
         self._count_local()
@@ -82,7 +100,7 @@ class GameScreen(Screen):
             self.grid.sel, self.grid.target, self.grid.scroll = 0, 0, 0
             self.list_sel, self.list_scroll = 0, 0
         if tab == "mine":
-            self.items = sorted(self.app.mods.list(self.game), key=lambda m: m.name.lower())
+            self.items = self._group_rows(self.app.mods.list(self.game))
             self.loading = False
             return
         if tab == "order":
@@ -108,6 +126,9 @@ class GameScreen(Screen):
         s = self.app.settings
 
         def fetch():
+            if tab == "collections":
+                return client.collections(self.game.nexus_domain, self.col_sort, self.search, s.show_adult,
+                                          offset, 24)
             if tab == "browse":
                 return client.browse(self.game.nexus_domain, self.sort, self.search, s.show_adult,
                                      offset, 24, s.mod_language)
@@ -134,6 +155,24 @@ class GameScreen(Screen):
             self.error = str(e)
 
         run_async(self.app, fetch, ok, err)
+
+    def _group_rows(self, mods: list) -> list:
+        """My Mods rows: one expandable row per installed Nexus Collection, then the loose mods."""
+        registry = self.app.mods.collections(self.game)
+        groups: dict[str, list] = {}
+        loose = []
+        for m in sorted(mods, key=lambda m: m.name.lower()):
+            if m.collection:
+                groups.setdefault(m.collection, []).append(m)
+            else:
+                loose.append(m)
+        rows: list = []
+        for slug in sorted(set(groups) | set(registry), key=lambda k: (registry.get(k) or {}).get("name", k).lower()):
+            g = CollectionRow(slug, registry.get(slug) or {}, groups.get(slug, []))
+            rows.append(g)
+            if slug in self.expanded:
+                rows.extend(g.mods)
+        return rows + loose
 
     def _rescan_external(self) -> None:
         def work():
@@ -222,7 +261,7 @@ class GameScreen(Screen):
         self.loading = True
         self.req += 1
         req = self.req
-        mods = [m for m in self.app.mods.list(self.game) if m.mod_id]
+        mods = [m for m in self.app.mods.list(self.game) if m.mod_id and not m.collection]   # collection mods follow their collection
         client = self.app.client
         s = self.app.settings
         self.app_update_state = "checking..."
@@ -261,6 +300,8 @@ class GameScreen(Screen):
 
     def on_resume(self) -> None:
         self.game = next((g for g in self.app.games if g.id == self.game.id), self.game)
+        if self.tab_id == "collections":
+            self.grid.clamp(len(self.items))
         if self.tab_id in ("mine", "order", "local"):
             sel = self.list_sel
             self.load()
@@ -278,7 +319,11 @@ class GameScreen(Screen):
     def hints(self):
         tab = self.tab_id
         if tab == "mine":
-            return [("A", "Toggle"), ("X", "Remove"), ("Y", "Details"), ("B", "Back")]
+            if self.items and isinstance(self.items[min(self.list_sel, len(self.items) - 1)], CollectionRow):
+                return [("A", "Expand"), ("Y", "Enable / disable all"), ("X", "Uninstall")]
+            return [("A", "Toggle"), ("X", "Remove"), ("Y", "Details")]
+        if tab == "collections":
+            return [("A", "Open"), ("X", "Search"), ("Y", "Link / code")]
         if tab == "order":
             return [("A", "Drop"), ("B", "Done")] if self.grab else [("A", "Grab"), ("B", "Back")]
         if tab == "health":
@@ -330,21 +375,58 @@ class GameScreen(Screen):
         if a in inp.DIRS:
             if not self.grid.move(a, len(self.items)) and a == inp.UP:
                 self.focus_tabs = True
-            if (a == inp.DOWN and self.tab_id == "browse" and not self.loading
+            if (a == inp.DOWN and self.tab_id in ("browse", "collections") and not self.loading
                     and self.grid.sel >= len(self.items) - self.COLS and len(self.items) < self.total):
                 self.load(more=True)
         elif a == inp.A and self.items:
-            self.app.push(ModDetailScreen(self.app, self.game, self.items[self.grid.sel]))
+            self._open_item(self.grid.sel)
         elif a == inp.A and self.error:
             self.load()
         elif a == inp.X:
-            self.app.push(KeyboardDialog(self.app, "Search mods", self.search, self.set_search,
+            what = "collections" if self.tab_id == "collections" else "mods"
+            self.app.push(KeyboardDialog(self.app, f"Search {what}", self.search, self.set_search,
                                          placeholder="e.g. outfit, hair, armor", max_len=80))
+        elif a == inp.Y and self.tab_id == "collections":
+            self.open_collection_prompt()
         elif a == inp.Y and self.tab_id == "browse":
             keys = list(SORTS)
-            self.app.push(MenuDialog(self.app, "Sortowanie", [
+            self.app.push(MenuDialog(self.app, "Sort by", [
                 (("> " if k == self.sort else "  ") + SORTS[k], (lambda k=k: self.set_sort(k)))
                 for k in keys], selected=keys.index(self.sort)))
+
+    def _open_item(self, k: int) -> None:
+        item = self.items[k]
+        if self.tab_id == "collections":
+            self.app.push(CollectionScreen(self.app, self.game, item["slug"], item.get("domain") or None, item))
+        else:
+            self.app.push(ModDetailScreen(self.app, self.game, item))
+
+    def open_collection_prompt(self) -> None:
+        self.app.push(KeyboardDialog(self.app, "Collection link or code", "", self.open_collection_ref,
+                                     placeholder="e.g. cdj7fh or a nexusmods.com collection link", max_len=200))
+
+    def open_collection_ref(self, text: str) -> None:
+        slug, dom = parse_collection_ref(text)
+        if not slug:
+            self.app.toast("That is not a collection link or code", "warn", 5)
+            return
+        game = self.game
+        if dom and dom != game.nexus_domain:
+            other = next((g for g in self.app.games if g.nexus_domain == dom), None)
+            if other is None:
+                message(self.app, "Game not available",
+                        f"This collection is for \"{dom}\", which is not on your home screen. Install the game "
+                        "in Steam (or turn on Settings > Show every supported game) and try again.")
+                return
+            game = other
+        self.app.push(CollectionScreen(self.app, game, slug, dom))
+
+    def sort_collections(self) -> None:
+        keys = list(COLLECTION_SORT_LABELS)
+        self.app.push(MenuDialog(self.app, "Sort collections by", [
+            (("> " if k == self.col_sort else "  ") + COLLECTION_SORT_LABELS[k],
+             (lambda k=k: (setattr(self, "col_sort", k), self.load()))) for k in keys],
+            selected=keys.index(self.col_sort)))
 
     def set_search(self, s: str) -> None:
         self.search = s.strip()
@@ -375,6 +457,14 @@ class GameScreen(Screen):
             if a == inp.Y and tab == "local":
                 self.load()
             return
+        elif tab == "mine" and isinstance(self.items[self.list_sel], CollectionRow):
+            row = self.items[self.list_sel]
+            if a == inp.A:
+                self.toggle_expand(row)
+            elif a == inp.Y:
+                self.toggle_collection(row)
+            elif a == inp.X:
+                self.uninstall_collection(row)
         elif tab == "mine":
             mod = self.items[self.list_sel]
             if a == inp.A:
@@ -447,6 +537,40 @@ class GameScreen(Screen):
             self.app.toast(str(e), "error")
 
         run_async(self.app, work, ok, fail)
+
+    def toggle_expand(self, row) -> None:
+        self.expanded.symmetric_difference_update({row.slug})
+        sel = self.list_sel
+        self.load()
+        self.list_sel = sel
+
+    def toggle_collection(self, row) -> None:
+        if self.busy or not row.mods:
+            return
+        self.busy = True
+        enable = row.enabled < len(row.mods)
+
+        def ok(n):
+            self.busy = False
+            self.app.toast(f"{'Enabled' if enable else 'Disabled'} {n} mod(s) of \"{row.name}\"", "ok")
+            self.on_resume()
+
+        def fail(e):
+            self.busy = False
+            self.app.toast(str(e), "error")
+
+        run_async(self.app, lambda: self.app.mods.set_collection_enabled(self.game, row.slug, enable), ok, fail)
+
+    def uninstall_collection(self, row) -> None:
+        def go():
+            def ok(n):
+                self.app.toast(f"Removed collection \"{row.name}\" ({n} mods)", "ok", 4)
+                self.on_resume()
+
+            run_async(self.app, lambda: self.app.mods.uninstall_collection(self.game, row.slug), ok)
+
+        confirm(self.app, "Uninstall collection?", f"\"{row.name}\" and its {row.installed} installed mod(s) will be "
+                "removed from the game and from disk.", go, yes="Uninstall")
 
     def uninstall(self, mod) -> None:
         def ok(_):
@@ -566,8 +690,8 @@ class GameScreen(Screen):
     def launch(self) -> None:
         try:
             updates.launch_game(self.game)
-            self.app.toast(f"Uruchamianie: {self.game.name}"
-                           + (" (tryb Vanilla)" if self.app.mods.is_vanilla(self.game) else ""), "ok")
+            self.app.toast(f"Launching {self.game.name}"
+                           + (" (Vanilla mode)" if self.app.mods.is_vanilla(self.game) else ""), "ok")
         except RuntimeError as e:
             self.app.toast(str(e), "error", 6)
 
@@ -602,8 +726,10 @@ class GameScreen(Screen):
         self.app.push(MenuDialog(
             self.app, f"Reset Game Modding - {self.game.name}",
             [("No, keep my mods", None), ("Yes, remove all mods", go)],
-            message="All mods (including ones added by hand) will be uninstalled, game files overwritten by mods "
-                    f"will be restored and the \"{self.game.mod_path}\" folder will be emptied. This cannot be undone.",
+            message="All mods (including ones added by hand) will be uninstalled and game files overwritten by mods "
+                    + ("will be restored. This cannot be undone." if self.game.shared_mod_dir else
+                       f"will be restored and the \"{self.game.mod_path}\" folder will be emptied. "
+                       "This cannot be undone."),
             width=720))
 
     def options_menu(self) -> None:
@@ -614,6 +740,8 @@ class GameScreen(Screen):
              self.toggle_vanilla),
             ("Reset Game Modding...", self.reset_modding),
             ("Open a mod by ID", self.open_by_id),
+            ("Open a collection by link or code", self.open_collection_prompt),
+            ("Sort collections", self.sort_collections),
             ("Refresh", self.load),
             ("Download queue", lambda: self.app.push(DownloadsScreen(self.app))),
             ("Edit game profile / paths", lambda: self.app.push(GameFormScreen(self.app, self.game))),
@@ -634,8 +762,8 @@ class GameScreen(Screen):
             digits = "".join(ch for ch in txt if ch.isdigit())
             if digits:
                 self.app.push(ModDetailScreen(self.app, self.game, {"mod_id": int(digits), "name": f"Mod #{digits}"}))
-        self.app.push(KeyboardDialog(self.app, "Numer moda (z adresu strony)", "", go, max_len=12,
-                                     placeholder="np. 1496"))
+        self.app.push(KeyboardDialog(self.app, "Mod number (from the page address)", "", go, max_len=12,
+                                     placeholder="e.g. 1496"))
 
     def on_drag(self, dx, dy) -> None:
         if self.is_list_tab():
@@ -705,6 +833,9 @@ class GameScreen(Screen):
             if self.total:
                 info += f"  |  {self.total} mods"
             return info
+        if tab == "collections":
+            info = COLLECTION_SORT_LABELS.get(self.col_sort, "") + (f"  |  search: \"{self.search}\"" if self.search else "")
+            return info + (f"  |  {self.total} collections" if self.total else "")
         if self.search and not self.is_list_tab():
             return f"search: \"{self.search}\""
         return ""
@@ -739,6 +870,8 @@ class GameScreen(Screen):
                 gfx.spinner(surf, area.center, self.t)
             elif self.error:
                 self._empty(surf, area, "Could not load the mod list", self.error + "\n\nPress A to retry")
+            elif self.tab_id == "collections":
+                self._empty(surf, area, "No collections", "Change the search, or press Y to open one by link or code.")
             else:
                 self._empty(surf, area, "No mods", "Change the search or switch tab.")
             return
@@ -747,6 +880,7 @@ class GameScreen(Screen):
         ch = self.grid.cell_h
         self.grid.view_h = area.h
         installed = self.installed_ids()
+        registry = self.app.mods.collections(self.game) if self.tab_id == "collections" else {}
         clip = gfx.get_clip(surf)
         gfx.set_clip(surf, area.inflate(12, 12))
         for i, m in enumerate(self.items):
@@ -755,7 +889,10 @@ class GameScreen(Screen):
             if r.bottom < area.y - 10 or r.top > area.bottom + 10:
                 continue
             focused = i == self.grid.sel and not self.focus_tabs
-            self._draw_card(surf, r, m, focused, m["mod_id"] in installed)
+            if self.tab_id == "collections":
+                self._draw_collection_card(surf, r, m, focused, m["slug"] in registry)
+            else:
+                self._draw_card(surf, r, m, focused, m["mod_id"] in installed)
             self.add_hit(r.clip(area), (lambda k=i: self._tap_card(k)))
         if self.loading:
             gfx.spinner(surf, (area.centerx, area.bottom - 30), self.t)
@@ -765,7 +902,36 @@ class GameScreen(Screen):
     def _tap_card(self, k: int) -> None:
         self.grid.sel = k
         self.focus_tabs = False
-        self.app.push(ModDetailScreen(self.app, self.game, self.items[k]))
+        self._open_item(k)
+
+    def _draw_collection_card(self, surf, r, c, focused, installed) -> None:
+        gfx.card(surf, r, focused, 12)
+        img_r = pygame.Rect(r.x + 1, r.y + 1, r.w - 2, int((r.w - 2) * 9 / 16))
+        img = self.app.images.get(c.get("thumbnail"), img_r.size)
+        if img:
+            gfx.blit(surf, gfx.rounded_image(img, 12), img_r.topleft)
+        else:
+            gfx.rrect(surf, gfx.BG2, img_r, 12)
+            if c.get("thumbnail") and self.app.images.is_loading(c["thumbnail"]):
+                gfx.spinner(surf, img_r.center, self.t, 12, gfx.FAINT)
+        if c.get("adult"):
+            gfx.rrect(surf, gfx.ERR, (img_r.x + 8, img_r.y + 8, 44, 24), 6)
+            gfx.text(surf, "18+", (img_r.x + 30, img_r.y + 20), 15, (255, 255, 255), True, "center")
+        if installed:
+            b = pygame.Rect(0, 0, 118, 26)
+            b.topright = (img_r.right - 8, img_r.y + 8)
+            gfx.rrect(surf, gfx.OK, b, 6)
+            gfx.text(surf, "Installed", b.center, 14, gfx.BG, True, "center")
+        y = img_r.bottom + 8
+        for ln in gfx.wrap(c["name"], 18, r.w - 24, bold=True, max_lines=2):
+            gfx.text(surf, ln, (r.x + 12, y), 18, bold=True)
+            y += 22
+        gfx.text(surf, f"by {c.get('author') or '?'}", (r.x + 12, r.bottom - 50), 15, gfx.DIM, max_w=r.w - 24)
+        gfx.text(surf, f"{c.get('mod_count', 0)} mods  |  {human_size(c.get('size', 0))}  |  "
+                       f"{human_count(c.get('downloads', 0))} dl",
+                 (r.x + 12, r.bottom - 28), 15, gfx.FAINT, max_w=r.w - 24)
+        if focused:
+            gfx.focus_ring(surf, r, self.t)
 
     def _draw_card(self, surf, r, m, focused, installed) -> None:
         gfx.card(surf, r, focused, 12)
@@ -832,6 +998,8 @@ class GameScreen(Screen):
             r = pygame.Rect(area.x, area.y + i * (ROW_H + 10) - int(self.list_scroll), area.w, ROW_H)
             if r.bottom < area.y - 10 or r.top > area.bottom + 10:
                 continue
+            if tab == "mine" and getattr(item, "collection", ""):
+                r = pygame.Rect(r.x + 34, r.y, r.w - 34, r.h)               # mods of an expanded collection
             focused = i == self.list_sel and not self.focus_tabs
             gfx.card(surf, r, focused, 12)
             if tab != "order":
@@ -883,11 +1051,36 @@ class GameScreen(Screen):
 
     def _tap_row(self, k: int) -> None:
         self.focus_tabs = False
+        if self.tab_id == "mine" and isinstance(self.items[k], CollectionRow):
+            self.list_sel = k
+            self.toggle_expand(self.items[k])
+            return
         if self.list_sel == k:
             self.list_action(inp.A)
         self.list_sel = k
 
+    def _row_collection(self, surf, r, g, i, focused) -> None:
+        open_ = g.slug in self.expanded
+        cx, cy = r.x + 28, r.centery
+        gfx.polygon(surf, gfx.ACCENT, [(cx - 8, cy - 6), (cx + 8, cy - 6), (cx, cy + 8)] if open_ else
+                    [(cx - 6, cy - 9), (cx - 6, cy + 9), (cx + 8, cy)])
+        x = r.x + 56
+        gfx.text(surf, g.name, (x, r.y + 10), 20, bold=True, max_w=r.w - 420)
+        bits = [f"Collection", f"{g.installed} of {g.total} installed", f"{g.enabled} enabled"]
+        if g.author:
+            bits.append(f"by {g.author}")
+        gfx.text(surf, "  |  ".join(bits), (x, r.y + 42), 15, gfx.DIM, max_w=r.w - 420)
+        ub = pygame.Rect(r.right - 16 - 120, r.centery - 24, 120, gfx.BTN_H)
+        gfx.button(surf, ub, "Uninstall", self.t, size=16)
+        self.add_hit(ub, lambda g=g: self.uninstall_collection(g))
+        tb = pygame.Rect(ub.x - 8 - 150, ub.y, 150, gfx.BTN_H)
+        all_on = g.mods and g.enabled == len(g.mods)
+        gfx.button(surf, tb, "Disable all" if all_on else "Enable all", self.t, primary=not all_on, size=16)
+        self.add_hit(tb, lambda g=g: self.toggle_collection(g))
+
     def _row_mine(self, surf, r, mod, i, focused) -> None:
+        if isinstance(mod, CollectionRow):
+            return self._row_collection(surf, r, mod, i, focused)
         sw = pygame.Rect(r.x + 18, r.centery - 17, 60, 34)
         gfx.toggle_switch(surf, sw, mod.enabled)
         img_r = pygame.Rect(r.x + 92, r.y + 8, 106, 60)
@@ -899,7 +1092,7 @@ class GameScreen(Screen):
             gfx.text(surf, "manual" if mod.external else "mod", img_r.center, 14, gfx.FAINT, anchor="center")
         x = img_r.right + 16
         gfx.text(surf, mod.name, (x, r.y + 10), 20, bold=True, max_w=r.right - x - 330)
-        sub = "  |  ".join(p for p in (f"v{mod.version}" if mod.version else "", human_size(
+        sub = "  |  ".join(p for p in (vtag(mod.version), human_size(
             self.app.mods.mod_size(self.game, mod)), files_pl(len(mod.files)),
             ", ".join(mod.options)[:40] if mod.options else "") if p)
         gfx.text(surf, sub, (x, r.y + 40), 15, gfx.DIM, max_w=r.right - x - 330)

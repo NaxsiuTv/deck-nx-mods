@@ -118,6 +118,7 @@ class Settings:
     download_ahead: int = 2                  # archives that may wait for unpacking before new downloads start
     touch_speed: float = 1.0                 # touch-scroll multiplier
     show_hints: bool = True                  # button hints in the footer
+    show_all_games: bool = False             # list the whole built-in catalog, not only installed games
     mod_language: str = ""                   # "" = any
     bandwidth_kb: int = 0                    # 0 = unlimited (KiB/s)
     min_free_gb: int = 2                     # Disk Safety

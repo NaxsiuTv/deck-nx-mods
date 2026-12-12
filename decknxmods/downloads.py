@@ -80,6 +80,9 @@ class Task:
     local_path: str = ""                 # install an already-downloaded archive
     size: int = 0                        # expected archive size (Disk Safety)
     replace_keys: tuple = ()
+    collection: str = ""                 # slug of the Nexus Collection this file belongs to
+    unattended: bool = False             # never stop to ask for variants (collection installs)
+    fomod_choices: list | None = None    # saved FOMOD options from the collection manifest
     id: int = field(default_factory=lambda: next(_ids))
     state: str = "queued"                # queued, downloading, waiting, installing, choose, done, error, cancelled
     status: str = "Queued"
@@ -251,13 +254,21 @@ class DownloadManager:
                                          file_id=task.file_id, file_name=task.file_name,
                                          version=task.version, thumbnail=task.thumbnail, progress=step,
                                          chooser=lambda prepared: self._choose(task, prepared),
-                                         replace_keys=task.replace_keys)
+                                         replace_keys=task.replace_keys, collection=task.collection)
             task.state, task.status = "done", "Installed"
             task.finished_at = time.time()
             self.on_event("done", task)
 
     def _choose(self, task: Task, prepared):
         """Block this task until the UI returns the variant selection."""
+        if task.unattended:                              # collection install: replay saved choices, else defaults
+            if task.fomod_choices and prepared.kind == "fomod":
+                try:
+                    prepared.wizard.apply_choices(task.fomod_choices)
+                except Exception as e:  # noqa: BLE001 - a bad manifest must not stop the install
+                    log.warning("Could not replay FOMOD choices for %s: %s", task.name, e)
+                return prepared.wizard.auto()
+            return prepared.default_selection()
         task.prepared = prepared
         task.choice, task.state, task.status = None, "choose", "Choose a variant"
         task.choice_event.clear()

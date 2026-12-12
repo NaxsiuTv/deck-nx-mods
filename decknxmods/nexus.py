@@ -19,14 +19,14 @@ TIMEOUT = 20
 
 SORTS = {
     "downloads": "Most downloaded",
-    "endorsements": "Najlepiej oceniane",
-    "createdAt": "Najnowsze",
-    "updatedAt": "Ostatnio zaktualizowane",
-    "name": "Nazwa (A-Z)",
+    "endorsements": "Highest rated",
+    "createdAt": "Newest",
+    "updatedAt": "Recently updated",
+    "name": "Name (A-Z)",
 }
 
 MOD_FIELDS = """modId name summary author version adultContent downloads endorsements
-thumbnailUrl pictureUrl updatedAt createdAt uploader { name } game { id domainName }"""
+thumbnailUrl thumbnailLargeUrl pictureUrl updatedAt createdAt uploader { name } game { id domainName }"""
 
 
 class NexusError(Exception):
@@ -55,6 +55,9 @@ def _norm_mod(n: dict) -> dict:
             "thumbnail": n.get("thumbnailUrl") or n.get("pictureUrl") or "",
             "picture": n.get("pictureUrl") or n.get("thumbnailUrl") or "",
             "updated": n.get("updatedAt") or "",
+            "created": n.get("createdAt") or "",
+            "uploader": (n.get("uploader") or {}).get("name") or "",
+            "picture_large": n.get("thumbnailLargeUrl") or "",
             "game_id": game.get("id"),
             "domain": game.get("domainName"),
             "description": n.get("description") or "",
@@ -71,6 +74,9 @@ def _norm_mod(n: dict) -> dict:
         "thumbnail": n.get("picture_url") or "",
         "picture": n.get("picture_url") or "",
         "updated": n.get("updated_time") or "",
+        "created": n.get("created_time") or "",
+        "uploader": n.get("uploaded_by") or "",
+        "picture_large": "",
         "game_id": n.get("game_id"),
         "domain": n.get("domain_name"),
         "description": n.get("description") or "",
@@ -235,6 +241,78 @@ class NexusClient:
         files.sort(key=lambda f: (order.get(f["category"], 9), not f["primary"], -f["date"]))
         return [f for f in files if f["category"] not in ("ARCHIVED", "DELETED")]
 
+    # ------------------------------------------------------------ collections
+    def collection(self, slug: str, domain: str | None = None, adult: bool = True) -> dict:
+        """One collection with its latest published revision and the mods it contains."""
+        q = """query($s:String!,$d:String,$a:Boolean){ collection(slug:$s, domainName:$d, viewAdultContent:$a){
+                 %s description updatedAt createdAt
+                 latestPublishedRevision{ id revisionNumber modCount totalSize downloadLink installationInfo adultContent
+                   modFiles{ fileId version optional updatePolicy
+                     file{ modId name version sizeInBytes mod{ name author uploader{ name } thumbnailUrl pictureUrl } } } }
+               } }""" % COLLECTION_FIELDS
+        data = self._gql(q, {"s": slug, "d": domain, "a": adult})
+        node = data.get("collection")
+        if not node:
+            raise NexusError(f"Collection \"{slug}\" was not found.")
+        return _norm_collection(node, full=True)
+
+    def collections(self, domain: str, sort: str = "downloads", search: str = "", show_adult: bool = False,
+                    offset: int = 0, count: int = 20) -> tuple[list[dict], int]:
+        flt: dict = {"gameDomain": [{"value": domain}]}
+        if search.strip():
+            flt["generalSearch"] = [{"value": search.strip()}]
+        if not show_adult:
+            flt["adultContent"] = [{"value": False}]
+        q = """query($f:CollectionsSearchFilter,$s:[CollectionsSearchSort!],$o:Int,$c:Int){
+                 collectionsV2(filter:$f, sort:$s, offset:$o, count:$c, viewUserBlockedContent:false){
+                   totalCount nodes{ %s latestPublishedRevision{ revisionNumber modCount totalSize } } } }""" % COLLECTION_FIELDS
+        data = self._gql(q, {"f": flt, "s": [{COLLECTION_SORTS.get(sort, "downloads"): {"direction": "DESC"}}],
+                             "o": offset, "c": count})
+        page = data.get("collectionsV2") or {}
+        return [_norm_collection(n) for n in page.get("nodes") or []], int(page.get("totalCount") or 0)
+
+    def collection_bugs(self, slug: str, domain: str | None = None, status: str = "open",
+                        count: int = 30) -> tuple[list[dict], int]:
+        q = """query($s:String!,$d:String,$st:BugReportStatus!,$n:Int){ collection(slug:$s, domainName:$d, viewAdultContent:true){
+                 bugReports(status:$st, first:$n){ totalCount nodes{ id title status closureReason collectionRevisionNumber
+                   createdAt updatedAt description reporter{ name }
+                   commentThread{ comments(first:1){ totalCount } } } } } }"""
+        data = self._gql(q, {"s": slug, "d": domain, "st": status, "n": count})
+        conn = ((data.get("collection") or {}).get("bugReports")) or {}
+        out = []
+        for b in conn.get("nodes") or []:
+            comments = (((b.get("commentThread") or {}).get("comments")) or {}).get("totalCount") or 0
+            out.append(bug_dict(title=b.get("title"), status=b.get("status"), reason=b.get("closureReason"),
+                                version=f"rev {b.get('collectionRevisionNumber')}" if b.get("collectionRevisionNumber") else "",
+                                replies=int(comments), last=b.get("updatedAt") or b.get("createdAt") or "",
+                                created=b.get("createdAt") or "", author=(b.get("reporter") or {}).get("name") or "",
+                                text=b.get("description") or ""))
+        return out, int(conn.get("totalCount") or 0)
+
+    def collection_manifest(self, revision_link: str) -> dict:
+        """collection.json of a revision (mods with FOMOD choices). Needs a personal API key."""
+        if not self.api_key:
+            raise NexusError("The collection manifest needs your Nexus Mods API key.")
+        url = revision_link if revision_link.startswith("http") else "https://api.nexusmods.com" + revision_link
+        try:
+            r = self.session.get(url, timeout=TIMEOUT, headers={"apikey": self.api_key})
+        except requests.RequestException as e:
+            raise NexusError(f"Network error: {e}") from e
+        if r.status_code in (401, 403):
+            raise NexusError("Nexus refused the manifest request (check your API key).", r.status_code)
+        if r.status_code != 200:
+            raise NexusError(f"Manifest request failed ({r.status_code}).", r.status_code)
+        try:
+            payload = r.json()
+        except ValueError:
+            raise NexusError("Invalid manifest response.")
+        links = payload.get("download_links") if isinstance(payload, dict) else payload
+        for item in links or []:
+            uri = item.get("URI") or item.get("uri") or item.get("url") if isinstance(item, dict) else item
+            if uri:
+                return {"uri": uri}
+        raise NexusError("Nexus returned no manifest download link.")
+
     def preferences(self) -> dict:
         """Account preferences from the Nexus profile (needs a personal API key)."""
         data = self._gql("{ preferences { adult } }")
@@ -340,6 +418,136 @@ def strip_markup(text: str) -> str:
             if blank == 1 and out:
                 out.append("")
     return "\n".join(out).strip()
+
+
+COLLECTION_FIELDS = """slug name summary endorsements totalDownloads adultContent updatedAt
+user{ name } game{ domainName name id } tileImage{ url thumbnailUrl(size:med) }"""
+COLLECTION_SORT_LABELS = {"downloads": "Most downloaded", "endorsements": "Most endorsed", "rating": "Top rated",
+                          "createdAt": "Newest", "updatedAt": "Recently updated"}
+COLLECTION_SORTS = {"downloads": "downloads", "endorsements": "endorsements", "createdAt": "createdAt",
+                    "updatedAt": "updatedAt", "rating": "rating"}
+COLLECTION_RE = re.compile(r"nexusmods\.com/(?:games/)?([a-z0-9_]+)/collections/([a-z0-9]+)", re.I)
+SLUG_RE = re.compile(r"^[a-z0-9]{4,12}$", re.I)
+
+
+def parse_collection_ref(text: str) -> tuple[str | None, str | None]:
+    """A collection link (or just its slug) -> (slug, game domain or None)."""
+    t = (text or "").strip()
+    m = COLLECTION_RE.search(t)
+    if m:
+        return m.group(2).lower(), m.group(1).lower()
+    m = re.search(r"/collections/([a-z0-9]+)", t, re.I)
+    if m:
+        return m.group(1).lower(), None
+    if SLUG_RE.match(t):
+        return t.lower(), None
+    return None, None
+
+
+def bug_dict(title="", status="", reason="", version="", replies=0, last="", created="", author="", text="") -> dict:
+    st = (status or "").lower()
+    if st == "closed":
+        label = {"fixed": "Fixed", "not_a_bug": "Not a bug", "wont_fix": "Won't fix",
+                 "duplicate": "Duplicate", "cannot_reproduce": "Can't reproduce"}.get((reason or "").lower(),
+                                                                                         (reason or "Closed").replace("_", " ").capitalize())
+    else:
+        label = "Open"
+    return {"title": clean_text(title) or "(untitled)", "status": label, "closed": st == "closed",
+            "version": version, "replies": replies, "last": last, "created": created,
+            "author": author, "text": strip_markup(text or "")}
+
+
+def _norm_collection(n: dict, full: bool = False) -> dict:
+    rev = n.get("latestPublishedRevision") or {}
+    game = n.get("game") or {}
+    img = n.get("tileImage") or {}
+    out = {
+        "slug": n.get("slug") or "",
+        "name": clean_text(n.get("name")),
+        "summary": clean_text(n.get("summary")),
+        "author": (n.get("user") or {}).get("name") or "",
+        "endorsements": int(n.get("endorsements") or 0),
+        "downloads": int(n.get("totalDownloads") or 0),
+        "adult": bool(n.get("adultContent")),
+        "updated": n.get("updatedAt") or "",
+        "domain": game.get("domainName") or "",
+        "game_name": game.get("name") or "",
+        "thumbnail": img.get("thumbnailUrl") or img.get("url") or "",
+        "image": img.get("url") or "",
+        "revision": int(rev.get("revisionNumber") or 0),
+        "mod_count": int(rev.get("modCount") or 0),
+        "size": int(rev.get("totalSize") or 0),
+    }
+    if full:
+        out["description"] = strip_markup(n.get("description") or "")
+        out["install_info"] = strip_markup(rev.get("installationInfo") or "")
+        out["download_link"] = rev.get("downloadLink") or ""
+        mods = []
+        for mf in rev.get("modFiles") or []:
+            f = mf.get("file") or {}
+            m = f.get("mod") or {}
+            mods.append({
+                "mod_id": int(f.get("modId") or 0), "file_id": int(mf.get("fileId") or 0),
+                "name": clean_text(m.get("name") or f.get("name")), "file_name": clean_text(f.get("name")),
+                "version": mf.get("version") or f.get("version") or "", "optional": bool(mf.get("optional")),
+                "size": int(f.get("sizeInBytes") or 0), "author": m.get("author") or (m.get("uploader") or {}).get("name") or "",
+                "thumbnail": m.get("thumbnailUrl") or m.get("pictureUrl") or "", "choices": None,
+            })
+        out["mods"] = mods
+    return out
+
+
+_IMG_BB = re.compile(r"\[img(?:=[^\]]*)?\]\s*(https?://[^\s\[\]]+?)\s*\[/img\]", re.I)
+_IMG_HTML = re.compile(r"<img[^>]+src=[\"']?(https?://[^\"'\s>]+)", re.I)
+_IMG_JUNK = re.compile(r"patreon|paypal|ko-?fi|donat|buymeacoffee|button|logo|badge|emoji|smil|divider|separator|"
+                       r"line[-_.]|banner-?small|shields\.io|icon|signature", re.I)
+_IMG_EXT = re.compile(r"\.(?:jpe?g|png|webp|gif)(?:\?.*)?$", re.I)
+
+
+def gallery_urls(mod: dict, limit: int = 24) -> list[str]:
+    """Pictures for the gallery: the mod's main image, then every image used in its description.
+
+    The public Nexus API has no per-mod image list, so screenshots the author embedded in the
+    description are the closest thing to a gallery.
+    """
+    urls: list[str] = []
+
+    seen: set[str] = set()
+
+    def add(u: str) -> None:
+        u = (u or "").strip()
+        base = u.rsplit("/", 1)[-1].split("?")[0].lower()
+        if u.startswith("http") and u not in urls and base not in seen:
+            seen.add(base)
+            urls.append(u)
+
+    add(mod.get("picture_large") or "")
+    add(mod.get("picture") or mod.get("thumbnail") or "")
+    raw = mod.get("description") or ""
+    for rx in (_IMG_BB, _IMG_HTML):
+        for m in rx.finditer(raw):
+            u = html.unescape(m.group(1))
+            if _IMG_JUNK.search(u):
+                continue                               # donation buttons, logos, dividers, emoji
+            if _IMG_EXT.search(u) or "nexusmods" in u or "imgur" in u or "staticdelivery" in u:
+                add(u)
+    return urls[:limit]
+
+
+def vtag(version) -> str:
+    """'1.2' -> 'v1.2' (but 'v1.2' stays 'v1.2')."""
+    v = str(version or "").strip()
+    return v if not v or v[:1] in "vV" else "v" + v
+
+
+def fmt_date(value) -> str:
+    """ISO timestamp / unix time -> '2026-05-17'."""
+    if not value:
+        return "-"
+    if isinstance(value, (int, float)):
+        import datetime
+        return datetime.datetime.fromtimestamp(value, datetime.timezone.utc).strftime("%Y-%m-%d")
+    return str(value)[:10]
 
 
 def human_size(n: int) -> str:

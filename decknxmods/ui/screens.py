@@ -11,10 +11,11 @@ import pygame
 from .. import APP_NAME, __version__, config, log, steam
 from ..downloads import Task
 from ..games import INSTALL_MODES, LOAD_ORDER_MODES, GameProfile, delete_user_game, save_user_game, slugify
-from ..nexus import human_count, human_size, strip_markup
+from ..nexus import fmt_date, gallery_urls, human_count, human_size, strip_markup, vtag
 from . import gfx
 from . import input as inp
 from .base import KeyboardDialog, MenuDialog, Screen, confirm, message, read_clipboard
+from .extra import GalleryViewer
 from .gfx import W, H, HEADER_H, FOOTER_H
 
 CONTENT_TOP = HEADER_H
@@ -290,7 +291,8 @@ CATEGORY_LABELS = {"MAIN": "Main file", "OPTIONAL": "Optional", "UPDATE": "Updat
 
 
 class ModDetailScreen(Screen):
-    ORDER = ("dl", "sel", "page")
+    ORDER = ("gal", "dl", "sel", "page")
+    TABS = ("Description", "Bugs")
 
     def __init__(self, app, game: GameProfile, mod: dict):
         super().__init__(app)
@@ -301,7 +303,9 @@ class ModDetailScreen(Screen):
         self.loading = True
         self.files_loading = True
         self.error = ""
-        self.focus = "dl"      # dl | sel | page | desc
+        self.focus = "dl"      # gal | dl | sel | page | desc
+        self.tab = 0           # 0 = Description, 1 = Bugs
+        self.gal_i = 0
         self.file_id = 0       # chosen file
         self.desc_scroll = 0.0
         self.desc_lines: list[str] | None = None
@@ -361,8 +365,13 @@ class ModDetailScreen(Screen):
         elif a == inp.LEFT:
             if self.focus == "desc":
                 self.focus = "dl"
+            elif self.focus == "gal":
+                self.gal_step(-1)
         elif a == inp.RIGHT:
-            self.focus = "desc"
+            if self.focus == "gal":
+                self.gal_step(1)
+            else:
+                self.focus = "desc"
         elif a in (inp.UP, inp.DOWN):
             d = -1 if a == inp.UP else 1
             if self.focus == "desc":
@@ -371,9 +380,10 @@ class ModDetailScreen(Screen):
                 i = self.ORDER.index(self.focus)
                 self.focus = self.ORDER[max(0, min(len(self.ORDER) - 1, i + d))]
         elif a in (inp.LB, inp.RB):
-            self.desc_scroll = max(0.0, self.desc_scroll + (-1 if a == inp.LB else 1) * 400)
+            self.tab = (self.tab + (-1 if a == inp.LB else 1)) % len(self.TABS)
+            self.desc_scroll = 0.0
         elif a == inp.A:
-            {"dl": self.download_chosen, "sel": self.pick_file, "page": self.open_page,
+            {"gal": self.open_gallery, "dl": self.download_chosen, "sel": self.pick_file, "page": self.open_page,
              "desc": lambda: None}[self.focus]()
         elif a == inp.X:
             self.open_page()
@@ -382,6 +392,23 @@ class ModDetailScreen(Screen):
 
     def open_page(self) -> None:
         self.app.open_url(f"https://www.nexusmods.com/{self.game.nexus_domain}/mods/{self.mod['mod_id']}?tab=files")
+
+    def open_bugs_page(self) -> None:
+        self.app.open_url(f"https://www.nexusmods.com/{self.game.nexus_domain}/mods/{self.mod['mod_id']}?tab=bugs")
+
+    @property
+    def gallery(self) -> list[str]:
+        return gallery_urls(self.mod)
+
+    def gal_step(self, d: int) -> None:
+        n = len(self.gallery)
+        if n:
+            self.gal_i = (self.gal_i + d) % n
+
+    def open_gallery(self) -> None:
+        urls = self.gallery
+        if urls:
+            self.app.push(GalleryViewer(self.app, self.mod.get("name") or "Pictures", urls, self.gal_i))
 
     def toggle_old(self) -> None:
         self.show_old = not self.show_old
@@ -403,7 +430,7 @@ class ModDetailScreen(Screen):
         for f in files:
             cat = CATEGORY_LABELS.get(f["category"], f["category"].title())
             size_txt = f"  -  {human_size(f['size'])}" if f.get("size") else ""
-            items.append((f"{f['name']}  -  v{f['version']}{size_txt}  [{cat}]",
+            items.append((f"{f['name']}  -  {vtag(f['version'])}{size_txt}  [{cat}]",
                           (lambda fid=f["file_id"]: setattr(self, "file_id", fid))))
         items.append(("Hide older versions" if self.show_old else "Show older versions", self.toggle_old))
         sel = next((i for i, f in enumerate(files) if f["file_id"] == self.file_id), 0)
@@ -419,22 +446,45 @@ class ModDetailScreen(Screen):
         if self._down_pos and self._down_pos[0] >= 560:
             self.desc_scroll = max(0.0, self.desc_scroll - dy)
 
+    def _meta_cell(self, surf, x, y, w, label, value) -> None:
+        gfx.text(surf, label.upper(), (x, y), 12, gfx.FAINT, bold=True)
+        gfx.text(surf, value or "-", (x, y + 18), 17, gfx.TEXT, bold=True, max_w=w)
+
     def draw(self, surf) -> None:
         surf.fill(gfx.BG)
         m = self.mod
         self.draw_header(surf, m.get("name") or "Mod", f"{self.game.name}  |  mod #{m['mod_id']}"
                          + (f"  |  by {m['author']}" if m.get("author") else ""),
-                         f"v{m['version']}" if m.get("version") else "")
+                         vtag(m.get('version')))
         left = pygame.Rect(32, CONTENT_TOP + 16, 500, CONTENT_BOTTOM - CONTENT_TOP - 28)
-        img_r = pygame.Rect(left.x, left.y, left.w, 236)
-        src = m.get("picture") or m.get("thumbnail")
+
+        # --- gallery (tap the picture for full screen)
+        img_r = pygame.Rect(left.x, left.y, left.w, 230)
+        urls = self.gallery
+        self.gal_i = min(self.gal_i, max(0, len(urls) - 1))
+        src = urls[self.gal_i] if urls else (m.get("picture") or m.get("thumbnail"))
         img = self.app.images.get(src, img_r.size) if src else None
         if img:
             gfx.blit(surf, gfx.rounded_image(img, 14), img_r.topleft)
         else:
             gfx.card(surf, img_r, False, 14)
-            if self.loading:
+            if self.loading or (src and self.app.images.is_loading(src)):
                 gfx.spinner(surf, img_r.center, self.t)
+        if self.focus == "gal":
+            gfx.focus_ring(surf, img_r, self.t, 14)
+        self.add_hit(img_r, lambda: (setattr(self, "focus", "gal"), self.open_gallery()))
+        if len(urls) > 1:
+            for side, d in ((img_r.x + 8, -1), (img_r.right - 8 - 48, 1)):
+                r = pygame.Rect(side, img_r.centery - 24, 48, 48)
+                gfx.alpha_fill(surf, (0, 0, 0), r, 150, 24)
+                cx, cy = r.center
+                gfx.polygon(surf, gfx.TEXT, [(cx - 6 * d, cy - 11), (cx - 6 * d, cy + 11), (cx + 8 * d, cy)])
+                self.add_hit(r.inflate(10, 30), (lambda dd=d: self.gal_step(dd)))
+            tag = f"{self.gal_i + 1} / {len(urls)}"
+            tw = gfx.text_size(tag, 14, True)[0] + 20
+            chip = pygame.Rect(img_r.right - tw - 10, img_r.bottom - 34, tw, 24)
+            gfx.alpha_fill(surf, (0, 0, 0), chip, 170, 12)
+            gfx.text(surf, tag, chip.center, 14, gfx.TEXT, bold=True, anchor="center")
         y = img_r.bottom + 8
         found = self.app.mods.find(self.game, m["mod_id"])
         if found:
@@ -454,7 +504,7 @@ class ModDetailScreen(Screen):
         if fl:
             gfx.focus_ring(surf, dl, self.t, 14)
         gfx.text(surf, "Download & Install", (dl.centerx, dl.y + 24), 26, (255, 255, 255), bold=True, anchor="center")
-        sub = (f"{f['name']}  |  v{f['version']}" + (f"  |  {human_size(f['size'])}" if f.get("size") else "") if f
+        sub = (f"{f['name']}  |  {vtag(f['version'])}" + (f"  |  {human_size(f['size'])}" if f.get("size") else "") if f
                else ("Loading files..." if self.files_loading else "No files available"))
         gfx.text(surf, sub, (dl.centerx, dl.y + 50), 14, (255, 220, 245), anchor="center", max_w=dl.w - 40)
         self.add_hit(dl, lambda: (setattr(self, "focus", "dl"), self.download_chosen()))
@@ -464,7 +514,7 @@ class ModDetailScreen(Screen):
         sel = pygame.Rect(left.x, y, left.w, 60)
         gfx.card(surf, sel, self.focus == "sel", 12)
         gfx.text(surf, "FILE / VERSION", (sel.x + 18, sel.y + 8), 12, gfx.FAINT, bold=True)
-        label = (f"{f['name']}  -  v{f['version']}" if f else "-")
+        label = (f"{f['name']}  -  {vtag(f['version'])}" if f else "-")
         gfx.text(surf, label, (sel.x + 18, sel.y + 28), 19, gfx.TEXT, bold=True, max_w=sel.w - 90)
         n = len(self.visible_files)
         if n > 1:
@@ -474,26 +524,45 @@ class ModDetailScreen(Screen):
         self.add_hit(sel, lambda: (setattr(self, "focus", "sel"), self.pick_file()))
         y = sel.bottom + 12
 
-        pg = pygame.Rect(left.x, y, left.w, gfx.BTN_H)
-        gfx.button(surf, pg, "Open mod page on Nexus Mods", self.t, focused=self.focus == "page", size=18)
+        half = (left.w - 12) // 2
+        pg = pygame.Rect(left.x, y, half, gfx.BTN_H)
+        gfx.button(surf, pg, "Mod page", self.t, focused=self.focus == "page", size=18)
         self.add_hit(pg, lambda: (setattr(self, "focus", "page"), self.open_page()))
-        y = pg.bottom + 10
-        ob = pygame.Rect(left.x, y, left.w, gfx.BTN_H)
-        gfx.button(surf, ob, "Hide older versions" if self.show_old else "Show older versions", self.t, size=18)
+        ob = pygame.Rect(pg.right + 12, y, half, gfx.BTN_H)
+        gfx.button(surf, ob, "Hide old files" if self.show_old else "Show old files", self.t, size=18)
         self.add_hit(ob, self.toggle_old)
 
-        # --- description
-        right = pygame.Rect(left.right + 36, left.y, W - left.right - 36 - 32 - 14, left.h)
+        # --- right card: author / date strip, tabs, content
+        right = pygame.Rect(left.right + 36, left.y, W - left.right - 36 - 32, left.h)
         gfx.card(surf, right, self.focus == "desc", 14)
-        gfx.section_title(surf, "Description", (right.x + 22, right.y + 16), 22)
-        inner = pygame.Rect(right.x + 22, right.y + 58, right.w - 44, right.h - 74)
+        cw = (right.w - 44) // 3
+        cx = right.x + 22
+        self._meta_cell(surf, cx, right.y + 14, cw - 10, "Last updated", fmt_date(m.get("updated")))
+        self._meta_cell(surf, cx + cw, right.y + 14, cw - 10, "Created by", m.get("author") or "")
+        self._meta_cell(surf, cx + 2 * cw, right.y + 14, cw - 10, "Uploaded by", m.get("uploader") or m.get("author") or "")
+        gfx.line(surf, gfx.LINE, (right.x + 16, right.y + 60), (right.right - 16, right.y + 60))
+        tx = right.x + 22
+        for i, name in enumerate(self.TABS):
+            tw = gfx.text_size(name, 18, True)[0] + 36
+            tr = pygame.Rect(tx, right.y + 70, tw, 40)
+            gfx.rrect(surf, gfx.ACCENT if i == self.tab else gfx.BG2, tr, 20)
+            if i != self.tab:
+                gfx.rrect(surf, gfx.LINE, tr, 20, width=1)
+            gfx.text(surf, name, tr.center, 18, gfx.TEXT, bold=True, anchor="center")
+            self.add_hit(tr, (lambda k=i: (setattr(self, "tab", k), setattr(self, "desc_scroll", 0.0))))
+            tx = tr.right + 10
+        inner = pygame.Rect(right.x + 22, right.y + 124, right.w - 44, right.h - 138)
+        if self.tab == 1:
+            self._draw_bugs(surf, inner)
+            self.add_hit(right, lambda: setattr(self, "focus", "desc"))
+            return
         if self.desc_lines is None and not self.loading:
             body = strip_markup(m.get("description") or "") or m.get("summary") or ""
             summary = m.get("summary") or ""
             text_all = (summary + "\n\n" + body) if summary and not body.startswith(summary[:40]) else body
             self.desc_lines = gfx.wrap(text_all or "No description.", 18, inner.w)
         if self.loading:
-            gfx.spinner(surf, right.center, self.t)
+            gfx.spinner(surf, inner.center, self.t)
         elif self.error and not self.desc_lines:
             for i, ln in enumerate(gfx.wrap(self.error, 17, inner.w, max_lines=6)):
                 gfx.text(surf, ln, (inner.x, inner.y + i * 24), 17, gfx.ERR)
@@ -509,6 +578,17 @@ class ModDetailScreen(Screen):
             gfx.set_clip(surf, clip)
             gfx.scrollbar(surf, right, self.desc_scroll, total, inner.h, gap=6)
         self.add_hit(right, lambda: setattr(self, "focus", "desc"))
+
+    def _draw_bugs(self, surf, inner) -> None:
+        """Nexus does not expose mod bug reports through its public API, so link to the site instead."""
+        lines = gfx.wrap("Bug reports of a mod are only published on its Nexus Mods page - the public API does "
+                         "not provide them. Open the Bugs tab there to judge how stable this mod is before "
+                         "you download it. (Collections do show their bug reports inside the app.)", 18, inner.w)
+        for i, ln in enumerate(lines):
+            gfx.text(surf, ln, (inner.x, inner.y + i * 26), 18, gfx.DIM)
+        b = pygame.Rect(inner.x, inner.y + len(lines) * 26 + 20, min(inner.w, 420), gfx.BTN_H + 4)
+        gfx.button(surf, b, "Open bug reports on Nexus Mods", self.t, primary=True, size=19)
+        self.add_hit(b, self.open_bugs_page)
 
 
 # ======================================================================== downloads
@@ -707,6 +787,9 @@ class SettingsScreen(Screen):
                      get=lambda: s.touch_speed, set=lambda v: self.put("touch_speed", v),
                      fmt=lambda v: SPEED_LABELS.get(v, str(v)),
                      desc="How far lists move when you drag with a finger."),
+                dict(kind="toggle", label="Show every supported game", get=lambda: s.show_all_games,
+                     set=self._set_show_all,
+                     desc="Installed Steam games from the built-in catalog appear automatically. Turn this on to list all of them."),
                 dict(kind="toggle", label="Controller hints", get=lambda: s.show_hints,
                      set=lambda v: self.put("show_hints", v),
                      desc="Show the button hints (A / B / X / Y) in the bar at the bottom of each screen."),
@@ -735,6 +818,10 @@ class SettingsScreen(Screen):
     def put(self, name: str, value) -> None:
         setattr(self.app.settings, name, value)
         self.app.settings.save()
+
+    def _set_show_all(self, v) -> None:
+        self.put("show_all_games", bool(v))
+        self.app.reload_games()
 
     def set_adult(self, v: str) -> None:
         st = self.app.settings

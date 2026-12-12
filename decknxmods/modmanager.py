@@ -52,6 +52,7 @@ class InstalledMod:
     external: bool = False                             # found in the game folder, not installed by us
     options: list = field(default_factory=list)        # chosen FOMOD options / variants
     size: int = 0
+    collection: str = ""                               # slug of the Nexus Collection this mod came from
 
     @classmethod
     def from_dict(cls, d: dict) -> "InstalledMod":
@@ -79,8 +80,9 @@ def plan_layout(files: list[str], game: GameProfile, mod_folder: str) -> dict[st
     """Map extracted archive paths -> destination paths relative to the game root."""
     files = [f for f in files if not _is_junk(f)]
     if not files:
-        raise InstallError("Archiwum jest puste.")
+        raise InstallError("The archive is empty.")
     mod_path = game.mod_path.strip("/")
+    pre = [mod_path] if mod_path else []
     mapping: dict[str, str] = {}
 
     # 1) Archive laid out relative to the game root (e.g. "SB/Content/..." or "mods/modX/...").
@@ -112,7 +114,7 @@ def plan_layout(files: list[str], game: GameProfile, mod_folder: str) -> dict[st
                 if f.lower().endswith(JUNK_EXT) and len(parts) == 1:
                     continue
                 rel = parts
-            mapping[f] = "/".join([mod_path] + rel)
+            mapping[f] = "/".join(pre + rel)
         if not mapping:
             raise InstallError("No installable files were found in the archive.")
         return mapping
@@ -125,7 +127,7 @@ def plan_layout(files: list[str], game: GameProfile, mod_folder: str) -> dict[st
     for f, parts in zip(stripped.keys(), parts_list):
         if f.lower().endswith(JUNK_EXT) and len(parts) == 1:
             continue
-        mapping[f] = "/".join([mod_path, mod_folder] + parts)
+        mapping[f] = "/".join(pre + [mod_folder] + parts)
     if not mapping:
         raise InstallError("No installable files were found in the archive.")
     return mapping
@@ -200,9 +202,60 @@ class ModManager:
         path = self._registry_path(game)
         raw = self._raw(game)
         data = {"mods": [asdict(m) for m in mods], "order": [m.key for m in mods],
-                "vanilla": raw.get("vanilla", []) if vanilla is None else vanilla}
+                "vanilla": raw.get("vanilla", []) if vanilla is None else vanilla,
+                "collections": raw.get("collections", {})}
         self._cache.pop(path, None)
         config.atomic_write_json(path, data)
+
+    # ------------------------------------------------------------ collections
+    def collections(self, game: GameProfile) -> dict:
+        """{slug: {name, revision, author, total, domain}} of Nexus Collections installed for this game."""
+        c = self._raw(game).get("collections", {})
+        return dict(c) if isinstance(c, dict) else {}
+
+    def set_collection(self, game: GameProfile, slug_: str, info: dict) -> None:
+        with self.lock:
+            raw = self._raw(game)
+            cols = dict(raw.get("collections", {}))
+            cols[slug_] = info
+            path = self._registry_path(game)
+            data = dict(raw)
+            data["collections"] = cols
+            data.setdefault("mods", [])
+            self._cache.pop(path, None)
+            config.atomic_write_json(path, data)
+
+    def collection_mods(self, game: GameProfile, slug_: str) -> list[InstalledMod]:
+        return [m for m in self.list(game) if m.collection == slug_]
+
+    def set_collection_enabled(self, game: GameProfile, slug_: str, enabled: bool) -> int:
+        """Switch every mod of a collection on or off at once (nothing is downloaded or deleted)."""
+        n = 0
+        with self.lock:
+            for m in self.collection_mods(game, slug_):
+                if m.enabled != enabled:
+                    self.set_enabled(game, m.key, enabled)
+                    n += 1
+            self.apply_order(game)
+        log.info("Collection %s %s: %d mods switched", slug_, "enabled" if enabled else "disabled", n)
+        return n
+
+    def uninstall_collection(self, game: GameProfile, slug_: str) -> int:
+        with self.lock:
+            mods = self.collection_mods(game, slug_)
+            for m in mods:
+                self.uninstall(game, m.key)
+            raw = self._raw(game)
+            cols = dict(raw.get("collections", {}))
+            if slug_ in cols:
+                cols.pop(slug_)
+                data = dict(raw)
+                data["collections"] = cols
+                self._cache.pop(self._registry_path(game), None)
+                config.atomic_write_json(self._registry_path(game), data)
+            self.apply_order(game)
+        log.info("Collection %s uninstalled (%d mods)", slug_, len(mods))
+        return len(mods)
 
     def find(self, game: GameProfile, mod_id: int) -> list[InstalledMod]:
         return [m for m in self.list(game) if mod_id and m.mod_id == mod_id]
@@ -279,7 +332,7 @@ class ModManager:
     def install_archive(self, game: GameProfile, archive_path: str, name: str, mod_id: int = 0,
                         file_id: int = 0, file_name: str = "", version: str = "",
                         thumbnail: str = "", progress=None, chooser=None,
-                        replace_keys: tuple = ()) -> InstalledMod:
+                        replace_keys: tuple = (), collection: str = "") -> InstalledMod:
         root = self._game_root(game)
         base = slug(name)
         key = f"{mod_id}-{file_id}" if mod_id else f"local-{slug(os.path.basename(archive_path), 40)}"
@@ -317,7 +370,7 @@ class ModManager:
                            file_name=file_name, version=version,
                            archive=archive_path, thumbnail=thumbnail, enabled=False,
                            files=sorted(mapping.values()), installed_at=time.time(),
-                           options=options, size=size)
+                           options=options, size=size, collection=collection)
         with self.lock:
             mods = [m for m in self.list(game) if m.key != key]
             mods.append(mod)
@@ -465,7 +518,7 @@ class ModManager:
             for m in mods:
                 self.uninstall(game, m.key)
             md = game.mods_dir(self.settings.extra_library_paths)
-            if md and os.path.isdir(md):
+            if md and os.path.isdir(md) and not game.shared_mod_dir:   # never wipe a folder with base-game files
                 for n in os.listdir(md):
                     p = os.path.join(md, n)
                     if os.path.isdir(p) and not os.path.islink(p):
@@ -485,7 +538,7 @@ class ModManager:
     def scan_unmanaged(self, game: GameProfile) -> list[InstalledMod]:
         """Adopt mods that were dropped into the game's mods folder by hand / other tools."""
         root = game.game_dir(self.settings.extra_library_paths)
-        if not root:
+        if not root or game.shared_mod_dir:       # a shared folder (e.g. Skyrim "Data") holds base-game files
             return []
         md = os.path.join(root, *game.mod_path.strip("/").split("/"))
         if not os.path.isdir(md):
