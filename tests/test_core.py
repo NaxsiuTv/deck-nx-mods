@@ -138,3 +138,23 @@ def test_user_games_roundtrip(env):
     assert loaded["cyberpunk-2077"].steam_appid == "1091500"
     assert games.delete_user_game("cyberpunk-2077")
     assert "cyberpunk-2077" not in _games(games)
+
+
+def test_extract_7z_and_zip_slip(tmp_path):
+    import py7zr
+    from decknxmods import archives
+    src = tmp_path / "src" / "Mod"
+    src.mkdir(parents=True)
+    (src / "a.pak").write_bytes(b"pak")
+    arc = tmp_path / "m.7z"
+    with py7zr.SevenZipFile(arc, "w") as z:
+        z.writeall(tmp_path / "src", arcname="")
+    assert archives.detect_format(str(arc)) == "7z"
+    assert archives.extract(str(arc), str(tmp_path / "out")) == ["Mod/a.pak"]
+
+    bad = tmp_path / "bad.zip"
+    with zipfile.ZipFile(bad, "w") as z:
+        z.writestr("../../escape.txt", "x")
+        z.writestr("ok/file.txt", "y")
+    assert archives.extract(str(bad), str(tmp_path / "out2")) == ["ok/file.txt"]
+    assert not (tmp_path / "escape.txt").exists()

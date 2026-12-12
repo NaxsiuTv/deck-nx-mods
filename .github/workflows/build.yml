@@ -105,7 +105,7 @@ jobs:
           test -f "$HOME/.local/share/applications/decknxmods.desktop"
           cat "$HOME/.local/share/applications/decknxmods.desktop"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: ${{ steps.pkg.outputs.name }}
           path: |
