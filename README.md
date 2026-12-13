@@ -30,6 +30,11 @@ built-in controls, any number of external pads, or the touch screen alone.
 - **`nxm://` links** - the "Mod Manager Download" button on Nexus (Desktop Mode) hands the file to the running
   app (this is the way to install with a Free account).
 
+### New in 0.5.10
+
+- **Mod page** - the `Posts · Bugs · Logs · Stats` pill is reached with LB / RB (or the D-pad) and opened with A or a tap;
+  Y toggles "Show old files" again. The home tiles count only mods installed on this device.
+
 ### New in 0.5.9
 
 - **Editions bind to their profile** - e.g. The Witcher 3 GOTY now uses the built-in Witcher 3 profile (matched by

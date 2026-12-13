@@ -409,7 +409,7 @@ class ModDetailScreen(Screen):
         self.file_id = pick["file_id"] if pick else 0
 
     def hints(self):
-        return [("A", "Select"), ("X", "Files"), ("Y", "Posts / Bugs"), ("B", "Back")]
+        return [("A", "Select"), ("X", "Files"), ("Y", "Old files")]
 
     def handle_action(self, a: str) -> None:
         if a == inp.B:
@@ -438,7 +438,10 @@ class ModDetailScreen(Screen):
                 i = self.ORDER.index(self.focus)
                 self.focus = self.ORDER[max(0, min(len(self.ORDER) - 1, i + d))]
         elif a in (inp.LB, inp.RB):
-            self.tab = (self.tab + (-1 if a == inp.LB else 1)) % len(self.TABS)
+            # the tab row: Description and the Posts / Bugs / Logs / Stats pill
+            row = ("desc", "sections")
+            i = row.index(self.focus) if self.focus in row else -1
+            self.focus = row[(i + (-1 if a == inp.LB else 1)) % len(row)]
             self.desc_scroll = 0.0
         elif a == inp.A:
             {"gal": self.open_gallery, "dl": self.download_chosen, "sel": self.pick_file, "page": self.open_page,
@@ -446,7 +449,7 @@ class ModDetailScreen(Screen):
         elif a == inp.X:
             self.open_page()
         elif a == inp.Y:
-            self.sections_menu()
+            self.toggle_old()
 
     def open_page(self) -> None:
         self.app.open_url(f"https://www.nexusmods.com/{self.game.nexus_domain}/mods/{self.mod['mod_id']}?tab=files")

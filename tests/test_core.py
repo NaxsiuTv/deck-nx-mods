@@ -1913,10 +1913,18 @@ def test_mod_page_pill_opens_nexus_tabs(env, monkeypatch):
     scr, opened, pushed, screens = _detail_screen(monkeypatch)
     from decknxmods.ui import input as inp
     assert scr.TABS == ("Description",) and screens.ModDetailScreen.PILL == "Posts · Bugs · Logs · Stats"
+    scr.handle_action(inp.RB)                                            # LB / RB walk the tab row
+    assert scr.focus == "desc" and scr.tab == 0
     scr.handle_action(inp.RB)
+    assert scr.focus == "sections"
     scr.handle_action(inp.LB)
-    assert scr.tab == 0                                                  # nothing to cycle into a stub tab
-    scr.handle_action(inp.Y)                                             # Y opens the quick-jump menu
+    assert scr.focus == "desc"
+    was = scr.show_old
+    scr.handle_action(inp.Y)                                             # Y keeps toggling "Show old files"
+    assert scr.show_old is (not was) and not pushed
+    scr.handle_action(inp.LB)
+    assert scr.focus == "sections"
+    scr.handle_action(inp.A)                                             # A on the focused pill opens the menu
     labels = [label for label, _ in pushed[-1].items]
     assert labels == ["Posts", "Bugs", "Logs", "Stats"]
     for _, fn in pushed[-1].items:
@@ -1926,7 +1934,5 @@ def test_mod_page_pill_opens_nexus_tabs(env, monkeypatch):
     opened.clear()
     scr.handle_action(inp.X)
     assert opened == [base + "files"]
-    scr.focus = "sections"                                               # A on the focused pill opens it too
-    n = len(pushed)
-    scr.handle_action(inp.A)
-    assert len(pushed) == n + 1 and pushed[-1].title == "Mod page on Nexus Mods"
+    assert pushed[-1].title == "Mod page on Nexus Mods"
+    assert ("Y", "Old files") in scr.hints()
