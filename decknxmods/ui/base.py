@@ -120,7 +120,7 @@ class Screen:
             self.draw_footer(surf)
 
     def draw_header(self, surf, title: str, subtitle: str = "", right: str = "",
-                    back_label: str = "<- Back") -> None:
+                    back_label: str = "<- Back", brand: bool = False) -> None:
         gfx.rrect(surf, gfx.BG2, (0, 0, W, HEADER_H), 0)
         gfx.line(surf, gfx.LINE, (0, HEADER_H - 1), (W, HEADER_H - 1))
         bw = {"<": 64, "<- Back": 118}.get(back_label, 92 if len(back_label) <= 4 else 132)
@@ -130,7 +130,10 @@ class Screen:
         gfx.text(surf, back_label, back.center, 26 if back_label == "<" else 20, gfx.TEXT, bold=True, anchor="center")
         self.add_hit(back.inflate(8, 8), self.go_back)
         x = back.right + 20
-        if subtitle:
+        mark = gfx.brand_image("wordmark.png", HEADER_H - 14) if brand else None
+        if mark is not None:
+            surf.blit(mark, (x - 8, (HEADER_H - mark.get_height()) // 2))      # DECKNXMODS neon wordmark
+        elif subtitle:
             gfx.text(surf, title, (x, 8), 28, gfx.TEXT, bold=True, max_w=W - x - 440)
             gfx.text(surf, subtitle, (x, 46), 16, gfx.DIM, max_w=W - x - 440)
         else:

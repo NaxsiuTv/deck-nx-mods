@@ -265,7 +265,7 @@ class HomeScreen(Screen):
             who += " (Premium)" if s.nexus_premium and s.nexus_user else " (Free)" if s.nexus_user else ""
         else:
             who = "No API key - open Settings"
-        self.draw_header(surf, APP_NAME, back_label="Exit")
+        self.draw_header(surf, APP_NAME, back_label="Exit", brand=True)
         # compact touch shortcuts in the header
         sb = pygame.Rect(W - 24, (HEADER_H - gfx.BTN_H) // 2, 0, gfx.BTN_H)    # right edge anchor for Downloads
         n_act = self.app.downloads.active_count()

@@ -360,6 +360,27 @@ def text_ink(surf, s: str, pos, size: int = 20, color=TEXT, bold: bool = False, 
 _glyph_cache: dict = {}
 
 
+_BRAND: dict = {}
+
+
+def brand_image(name: str, height: int):
+    """A brand PNG scaled DOWN (smooth) to `height` px, cached; None when the file is missing."""
+    key = (name, height)
+    if key not in _BRAND:
+        img = None
+        try:
+            from .. import art
+            src = pygame.image.load(art.brand_path(name)).convert_alpha()
+            if src.get_height() > height:
+                k = height / src.get_height()
+                src = pygame.transform.smoothscale(src, (max(1, round(src.get_width() * k)), height))
+            img = src
+        except Exception:  # noqa: BLE001 - cosmetic
+            img = None
+        _BRAND[key] = img
+    return _BRAND[key]
+
+
 def glyph_surface(label: str, size: int = 30) -> pygame.Surface:
     """Controller glyph as an alpha surface in physical pixels, rendered at GLYPH_SS x and smooth-scaled down.
 

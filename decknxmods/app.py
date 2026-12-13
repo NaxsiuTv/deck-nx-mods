@@ -125,10 +125,7 @@ class App:
     def _set_icon(self) -> None:
         try:
             from . import art
-            path = os.path.join(config.DATA_DIR, "art", "icon.png")
-            if not os.path.isfile(path):
-                art.export_art(os.path.dirname(path))
-            self.pg.display.set_icon(self.pg.image.load(path))
+            self.pg.display.set_icon(self.pg.image.load(art.brand_path("icon-64.png")))
         except Exception:  # noqa: BLE001 - cosmetic only
             pass
 

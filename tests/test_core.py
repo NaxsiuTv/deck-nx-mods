@@ -2466,3 +2466,46 @@ def test_zero_item_messages_explain_why(env):
     msg = health.apply_fix(man, w3, health.Issue("unmanaged", "info", "x", fix="adopt"))
     assert msg.startswith("Added 0 mods: ") and len(msg) > 30
     assert "already tracked" in msg or "no eligible" in msg
+
+
+# ------------------------------------------------------------------ brand artwork
+def test_brand_assets_exist_with_expected_sizes_and_are_exported(tmp_path, monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    import pathlib, pygame
+    from decknxmods import art
+    root = pathlib.Path(__file__).resolve().parent.parent
+    for src in ("DNXM", "DECKNXMODS", "DNXMDECKNXMODS"):
+        assert (root / "assets" / "brand" / f"{src}.png").is_file()
+    pygame.init()
+    sizes = {"icon.png": (256, 256), "icon-64.png": (64, 64), "cover.png": (600, 900), "header.png": (920, 430),
+             "hero.png": (1920, 620)}
+    for name, size in sizes.items():
+        assert pygame.image.load(art.brand_path(name)).get_size() == size, name
+    for name in ("logo.png", "wordmark.png"):
+        img = pygame.image.load(art.brand_path(name))
+        assert img.get_width() >= 300 and img.get_flags() & pygame.SRCALPHA
+    assert pygame.image.load(str(root / "docs" / "banner.png")).get_size() == (1280, 400)
+    out = art.export_art(str(tmp_path / "art"))
+    assert set(out) == set(art.EXPORTS) and all(os.path.getsize(p) > 1000 for p in out.values())
+
+
+def test_no_broken_image_references_and_no_placeholder_art():
+    import pathlib, re
+    root = pathlib.Path(__file__).resolve().parent.parent
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    for ref in re.findall(r'src="([^"]+)"|\]\((?!https?:|#)([^)\s]+)\)', readme):
+        path = ref[0] or ref[1]
+        assert (root / path).exists(), f"README references a missing file: {path}"
+    src = (root / "decknxmods" / "art.py").read_text(encoding="utf-8")
+    assert "_emblem" not in src and "draw.polygon" not in src                # the procedural placeholder is gone
+
+
+def test_home_header_draws_wordmark_and_icon_loads(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    import pygame
+    from decknxmods.ui import gfx
+    pygame.init()
+    pygame.display.set_mode((64, 64))
+    img = gfx.brand_image("wordmark.png", gfx.HEADER_H - 14)
+    assert img is not None and img.get_height() <= gfx.HEADER_H - 14 and img.get_width() > img.get_height() * 3
+    assert gfx.brand_image("nope.png", 40) is None                            # missing file: cosmetic, no crash
