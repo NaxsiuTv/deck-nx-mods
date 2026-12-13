@@ -147,6 +147,9 @@ def scan(manager: ModManager, game: GameProfile) -> list[Issue]:
         issues.append(Issue("unmanaged", "info", f"Unmanaged mods in the game folder ({unmanaged})",
                             "Add them to the manager so you can enable and disable them.", fix="adopt"))
     # conflicts
+    if manager.orderable(game):
+        issues += _rule_issues(manager, game, mods)
+        return issues
     cf = conflicts(manager, game)
     if cf:
         by_pair: dict[tuple, int] = {}
@@ -158,6 +161,34 @@ def scan(manager: ModManager, game: GameProfile) -> list[Issue]:
                                 f"Conflict: {' <-> '.join(names)}", f"{count} shared file(s), e.g. {example}\n"
                                 "The mod that loads later wins - see the Load Order tab.", data={"mods": list(names)}))
     return issues
+
+
+def _rule_issues(manager: ModManager, game: GameProfile, mods) -> list[Issue]:
+    """Vortex-style: only mod pairs that share files and have no (applied) Load After / Load Before rule, plus rule cycles."""
+    from . import rules
+    out: list[Issue] = []
+    by = {m.key: m for m in mods}
+    rl = rules.rules_of(manager, game)
+    for cyc in rules.find_cycles(rl):
+        names = [by[k].name for k in cyc if k in by]
+        out.append(Issue("cycle:" + "|".join(cyc), "error", "Cyclic rules: " + " -> ".join(names + names[:1]),
+                         "These Load After / Load Before rules contradict each other, so no order can satisfy them.",
+                         fix="break_cycle", data={"keys": cyc}))
+    pairs = rules.shared_pairs(manager, game)
+    state = rules.pair_state(manager, game, pairs, rl)
+    shown = 0
+    for (a, b), st in sorted(state.items(), key=lambda kv: -pairs[kv[0]]["files"]):
+        if st != "unresolved" or shown >= 60:
+            continue
+        shown += 1
+        ma, mb = by[a], by[b]
+        rel = rules.rule_between(rl, a, b)
+        note = "A rule exists but the Load Order does not follow it - Fix all re-sorts it." if rel else \
+            "No Load After / Load Before rule yet - press Suggest or Fix all."
+        out.append(Issue(f"conflict:{a}|{b}", "warn", f"Conflict: {ma.name} <-> {mb.name}",
+                         f"{pairs[(a, b)]['files']} shared file(s), e.g. {pairs[(a, b)]['example']}\n{note}",
+                         data={"mods": [ma.name, mb.name], "keys": [a, b]}))
+    return out
 
 
 def _count_unmanaged(manager, game, root, md, mods) -> int:
@@ -265,6 +296,11 @@ def apply_fix(manager: ModManager, game: GameProfile, issue: Issue) -> str:
             _prune_empty_dirs(os.path.dirname(os.path.join(root, *f.split("/"))),
                               {os.path.realpath(mp), os.path.realpath(root)})
         return "Removed leftover files of the disabled mod"
+    if fx == "break_cycle":
+        from . import rules
+        n = rules.break_cycles(manager, game)
+        rules.apply_rules(manager, game)
+        return f"Removed {n} rule(s) that formed a loop"
     if fx == "adopt":
         return f"Added {len(manager.scan_unmanaged(game))} mod(s)"
     if fx == "restore_vanilla":

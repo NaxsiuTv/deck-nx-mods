@@ -8,13 +8,13 @@ import time
 
 import pygame
 
-from .. import health, log, updates
+from .. import engine, health, history, log, rules, updates
 from .. import collections as cols
 from ..downloads import Task
 from ..nexus import COLLECTION_SORT_LABELS, SORTS, files_pl, human_count, human_size, parse_collection_ref, vtag
 from . import gfx
 from . import input as inp
-from .base import KeyboardDialog, MenuDialog, Screen, confirm, message
+from .base import KeyboardDialog, MenuDialog, Screen, confirm, message, write_clipboard
 from .collection import CollectionScreen
 from .extra import FilePicker, ModInspectScreen
 from .gfx import W, H, HEADER_H, FOOTER_H
@@ -78,7 +78,14 @@ class GameScreen(Screen):
         self.expanded: set[str] = set()
         self.col_sort = "downloads"
         self.grid.pad = GRID_PAD
-        self.bfocus = "mods"                 # Browse focus: search | cols | mods
+        self.bfocus = "mods"                 # Browse focus: search | h_cols | cols | h_mods | mods
+        self.rule_idx: dict = {}             # per mod key: unresolved / resolved conflict partners (lightning icons)
+        self.requires: dict = {}             # Nexus mod id -> set of required mod ids (for Suggest)
+        self.dl_view = "files"               # Downloads tab: files (queue + archives) | history
+        self.hist: list[dict] = []
+        self.view = "page"                   # Browse view: page | cols (all collections) | mods (all mods)
+        self.cgrid = ScrollGrid(self.COLS, 226, 22, 500)
+        self.cgrid.pad = 64
         self.cols: list = []
         self.cols_total = 0
         self.cols_loading = False
@@ -126,6 +133,7 @@ class GameScreen(Screen):
         if tab == "mine":
             mods = self.app.mods.list(self.game)
             self.conflict_idx = health.conflict_index(self.app.mods, self.game) if mods else {}
+            self.rule_idx = rules.mod_status(self.app.mods, self.game) if mods and self.app.mods.orderable(self.game) else {}
             self.items = self._group_rows(mods)
             self.loading = False
             return
@@ -134,6 +142,12 @@ class GameScreen(Screen):
             return
         if tab == "local":
             self.items = self._local_archives()
+            try:
+                history.seed(self.game, self.app.mods.list(self.game), self.items)
+                self.hist = [dict(e, kind="hist") for e in history.load(self.game)]
+            except Exception as e:  # noqa: BLE001
+                log.warning("history unavailable: %s", e)
+                self.hist = []
             self.local_count = len([i for i in self.items if not i["installed"]])
             self.selected &= {i["path"] for i in self.items}
             self.loading = False
@@ -163,8 +177,10 @@ class GameScreen(Screen):
                 if self.search:
                     mods = [m for m in mods if self.search.lower() in m["name"].lower()]
                 return mods, len(mods)
-            return client.browse(self.game.nexus_domain, self.sort, self.search, s.show_adult,
-                                 offset, 24, s.mod_language)
+            if self.search.strip():
+                return client.search_mods(self.game.nexus_domain, self.search, self.sort, s.show_adult, offset, 24,
+                                          s.mod_language)
+            return client.browse(self.game.nexus_domain, self.sort, "", s.show_adult, offset, 24, s.mod_language)
 
         def ok(res):
             if req != self.req:
@@ -325,6 +341,7 @@ class GameScreen(Screen):
             if req != self.req or self.tab_id != "health":
                 return
             reqs, gid = res
+            self.requires = {mid: {r["mod_id"] for r in rl if r.get("mod_id")} for mid, rl in reqs.items()}
             self.req_issues = health.requirement_issues(self.app.mods, self.game, reqs, gid)
             self.items = [i for i in self.items if not i.id.startswith("req:")] + self.req_issues
 
@@ -403,12 +420,12 @@ class GameScreen(Screen):
             return [("A", "Drop"), ("B", "Done")] if self.grab else [("A", "Grab"), ("X", "Enable / disable"),
                                                                      ("Y", "Conflicts only")]
         if tab == "health":
-            return [("A", "Fix"), ("X", "Fix all"), ("Y", "Rescan")]
+            return [("A", "Resolve / Fix"), ("X", "Fix all"), ("Y", "Rescan")]
         if tab == "updates":
             return [("A", "Update"), ("X", "Update all"), ("Y", "Check")]
         if tab == "local":
-            return [("A", "Install"), ("X", "Select"), ("Y", "Actions")]
-        if self.bfocus == "cols":
+            return [("A", "Install"), ("X", "Select"), ("Y", "View Mod / more")]
+        if self.bfocus in ("cols", "h_cols") or self.view == "cols":
             return [("A", "Open"), ("X", "Search"), ("Y", "Sort collections")]
         return [("A", "Open"), ("X", "Search"), ("Y", "Sort mods")]
 
@@ -434,7 +451,9 @@ class GameScreen(Screen):
         elif a == inp.RB:
             self.switch_tab(1)
         elif a == inp.B:
-            if self.search and self.tab_id == "browse":
+            if self.view != "page" and self.tab_id == "browse":
+                self.set_view("page")
+            elif self.search and self.tab_id == "browse":
                 self.set_search("")
             else:
                 self.close()
@@ -462,53 +481,101 @@ class GameScreen(Screen):
             n = len(self._list_rows())
             step = max(3, int(self.grid.view_h // (ROW_H + 10)) - 1)
             self.list_sel = max(0, min(max(0, n - 1), self.list_sel + d * step))
+        elif self.view == "cols" and self.cols:
+            self.bfocus = "cols"
+            self.cgrid.sel = max(0, min(len(self.cols) - 1, self.cgrid.sel + d * 2 * self.COLS))
+            self.cgrid.ensure_visible()
+            self._more_cols_if_near_end()
         elif self.bfocus == "cols":
             self.col_sel = max(0, min(max(0, len(self.cols) - 1), self.col_sel + d * 3))
             self._col_visible()
-            if self.col_sel >= len(self.cols) - 3 and not self.cols_loading and len(self.cols) < self.cols_total:
-                self.load_collections(more=True)
-        elif self.bfocus == "mods" and self.items:
+            self._more_cols_if_near_end()
+        elif self.items:
+            self.bfocus = "mods"
             self.grid.sel = max(0, min(len(self.items) - 1, self.grid.sel + d * 2 * self.COLS))
             self.grid.ensure_visible()
             if d > 0 and not self.loading and self.grid.sel >= len(self.items) - self.COLS and len(self.items) < self.total:
                 self.load(more=True)
 
-    # ---- Browse page (search bar, collection carousel, mod grid)
+    def _more_cols_if_near_end(self) -> None:
+        sel = self.cgrid.sel if self.view == "cols" else self.col_sel
+        slack = self.COLS if self.view == "cols" else 3
+        if sel >= len(self.cols) - slack and not self.cols_loading and len(self.cols) < self.cols_total:
+            self.load_collections(more=True)
+
+    def set_view(self, view: str) -> None:
+        """Browse: 'page' (carousel + grid), 'cols' (all collections) or 'mods' (all mods)."""
+        self.view = view
+        self.bfocus = {"page": "mods", "cols": "cols", "mods": "mods"}[view]
+        self.focus_tabs = False
+        for g in (self.grid, self.cgrid):
+            g.target = g.scroll = 0.0
+        self.grid.sel = self.cgrid.sel = 0
+        self.grid.pad = 64 if view == "mods" else self._page_pad()
+
+    def _cols_hidden(self) -> bool:
+        """While searching, a Collections section with no results is not shown at all."""
+        return bool(self.search) and not self.cols and not self.cols_loading
+
+    def _nothing_found(self) -> bool:
+        return bool(self.search) and not self.items and not self.loading and self._cols_hidden()
+
+    def _page_pad(self) -> int:
+        return 108 if self._cols_hidden() else GRID_PAD
+
     def _focus_page_top(self) -> None:
         self.grid.target = 0.0
 
     def grid_action(self, a: str) -> None:
+        if self.view != "page":
+            return self._full_action(a)
         f = self.bfocus
+        shown = not self._cols_hidden()
+        if f == "cols" and not shown:
+            f = self.bfocus = "mods"
         if a in inp.DIRS:
             if f == "search":
                 if a == inp.UP:
                     self.focus_tabs = True
                 elif a == inp.DOWN:
-                    self.bfocus = "cols" if self.cols or self.cols_loading else "mods"
-            elif f == "cols":
+                    self.bfocus = "h_cols" if shown else "h_mods"
+            elif f == "h_cols":
                 if a == inp.UP:
                     self.bfocus = "search"
-                    self._focus_page_top()
                 elif a == inp.DOWN:
-                    self.bfocus = "mods"
-                    self.grid.sel = min(self.grid.sel, max(0, len(self.items) - 1))
-                    self.grid.ensure_visible()
+                    self.bfocus = "cols" if self.cols else "h_mods"
+            elif f == "cols":
+                if a == inp.UP:
+                    self.bfocus = "h_cols"
+                elif a == inp.DOWN:
+                    self.bfocus = "h_mods"
                 elif a in (inp.LEFT, inp.RIGHT):
                     self.col_sel = max(0, min(len(self.cols) - 1, self.col_sel + (1 if a == inp.RIGHT else -1)))
                     self._col_visible()
-                    if (self.col_sel >= len(self.cols) - 3 and not self.cols_loading
-                            and len(self.cols) < self.cols_total):
-                        self.load_collections(more=True)
+                    self._more_cols_if_near_end()
+            elif f == "h_mods":
+                if a == inp.UP:
+                    self.bfocus = "cols" if shown and self.cols else "h_cols" if shown else "search"
+                elif a == inp.DOWN and self.items:
+                    self.bfocus = "mods"
+                    self.grid.sel = min(self.grid.sel, len(self.items) - 1)
+                    self.grid.ensure_visible()
             else:
                 if not self.grid.move(a, len(self.items)) and a == inp.UP:
-                    self.bfocus = "cols" if self.cols or self.cols_loading else "search"
+                    self.bfocus = "h_mods"
                     self._focus_page_top()
                 if (a == inp.DOWN and not self.loading and self.grid.sel >= len(self.items) - self.COLS
                         and len(self.items) < self.total):
                     self.load(more=True)
+            if self.bfocus in ("search", "h_cols", "cols", "h_mods"):
+                self._focus_page_top()
         elif a == inp.A:
             if f == "search":
                 self.open_search()
+            elif f == "h_cols":
+                self.set_view("cols")
+            elif f == "h_mods":
+                self.set_view("mods")
             elif f == "cols" and self.cols:
                 self._open_collection(self.col_sel)
             elif f == "mods" and self.items:
@@ -518,7 +585,38 @@ class GameScreen(Screen):
         elif a == inp.X:
             self.open_search()
         elif a == inp.Y:
-            self.sort_collections() if f == "cols" else self.sort_mods()
+            self.sort_collections() if f in ("cols", "h_cols") else self.sort_mods()
+
+    def _full_action(self, a: str) -> None:
+        """Full-screen grid of all collections or all mods (B returns to the Browse page)."""
+        cols = self.view == "cols"
+        g, items = (self.cgrid, self.cols) if cols else (self.grid, self.items)
+        if a in inp.DIRS:
+            if self.bfocus == "search":
+                if a == inp.UP:
+                    self.focus_tabs = True
+                elif a == inp.DOWN:
+                    self.bfocus = "cols" if cols else "mods"
+            elif not g.move(a, len(items)) and a == inp.UP:
+                self.bfocus = "search"
+                g.target = 0.0
+            if cols:
+                self._more_cols_if_near_end()
+            elif (a == inp.DOWN and not self.loading and g.sel >= len(items) - self.COLS
+                    and len(items) < self.total):
+                self.load(more=True)
+        elif a == inp.A:
+            if self.bfocus == "search":
+                self.open_search()
+            elif items:
+                (self._open_collection_at if cols else self._open_item)(g.sel)
+        elif a == inp.X:
+            self.open_search()
+        elif a == inp.Y:
+            self.sort_collections() if cols else self.sort_mods()
+
+    def _open_collection_at(self, k: int) -> None:
+        self._open_collection(k)
 
     def _col_visible(self) -> None:
         left = self.col_sel * (COL_CW + COL_GAP)
@@ -654,6 +752,8 @@ class GameScreen(Screen):
         if tab == "local" and a == inp.Y:
             self.downloads_menu()
             return
+        if tab == "local" and a == inp.X and self.dl_view == "history" and not n:
+            return
         if tab == "health":
             self._health_action(a)
         elif tab == "updates":
@@ -686,6 +786,10 @@ class GameScreen(Screen):
                 self.toggle(mod)
         elif tab == "local":
             item = rows[min(self.list_sel, n - 1)]
+            if item.get("kind") == "hist":
+                if a in (inp.A, inp.X):
+                    self.view_mod(item.get("mod_id", 0), item.get("name", ""), item.get("thumbnail", ""))
+                return
             if item.get("kind") == "task":
                 if a == inp.A:
                     self._task_action(item["task"])
@@ -747,12 +851,54 @@ class GameScreen(Screen):
                 "Installed mods are not affected, but you will have to download the files again.",
                 go, yes="Delete")
 
+    def view_mod(self, mod_id: int, name: str = "", thumbnail: str = "") -> None:
+        """Open the in-app detail screen (description, requirements, files, open in browser) of a Nexus mod."""
+        if not mod_id:
+            self.app.toast("This file has no Nexus mod page", "info")
+            return
+        self.app.push(ModDetailScreen(self.app, self.game, {"mod_id": int(mod_id), "name": name or f"Mod #{mod_id}",
+                                                            "thumbnail": thumbnail}))
+
+    def _row_mod_ref(self, item) -> tuple[int, str, str]:
+        """(mod id, name, thumbnail) of a Downloads row: queue task, archive on disk or history entry."""
+        k = item.get("kind")
+        if k == "task":
+            t = item["task"]
+            return t.mod_id, t.name, t.thumbnail
+        if k == "hist":
+            return item.get("mod_id", 0), item.get("name", ""), item.get("thumbnail", "")
+        meta = item.get("meta")
+        return (meta["mod_id"], meta["name"], "") if meta else (0, "", "")
+
+    def set_dl_view(self, view: str) -> None:
+        self.dl_view = view
+        self.list_sel = 0
+        self.list_scroll = 0.0
+
+    def clear_history(self) -> None:
+        confirm(self.app, "Clear history?", f"The download history of {self.game.name} will be emptied. "
+                "Installed mods and archives are not touched.", lambda: (history.clear(self.game), self.load()),
+                yes="Clear")
+
     def downloads_menu(self) -> None:
+        rows = self._list_rows()
+        cur = rows[min(self.list_sel, len(rows) - 1)] if rows else None
+        head = []
+        if cur:
+            mid, mname, thumb = self._row_mod_ref(cur)
+            if mid:
+                head.append((f"View Mod: {mname[:48]}", lambda: self.view_mod(mid, mname, thumb)))
+        head.append(("Show history" if self.dl_view == "files" else "Show queue and files",
+                     lambda: self.set_dl_view("history" if self.dl_view == "files" else "files")))
+        if self.dl_view == "history":
+            head += [(f"Clear history ({len(self.hist)})", self.clear_history), ("Refresh", self.load)]
+            self.app.push(MenuDialog(self.app, "Downloads", head, width=720))
+            return
         files = self.items
         sel = [i["path"] for i in files if i["path"] in self.selected]
         inst = [i["path"] for i in files if i["installed"]]
         fin = self.app.downloads.finished_count()
-        items = [
+        items = head + [
             ("Install from file...", self.install_from_file),
             ("Select none" if self.selected and self.selected >= {i["path"] for i in files} else "Select all files",
              self.select_all),
@@ -993,14 +1139,7 @@ class GameScreen(Screen):
             self.load()
             return
         if a == inp.X:
-            fixable = [i for i in self.items if i.fix]
-            if not fixable:
-                note = health.describe_manual(self.items)
-                message(self.app, "Nothing can be fixed automatically",
-                        note or "No problems were found - everything looks fine.")
-                return
-            self._post_fix = True
-            self._run_fix(lambda: health.fix_all(self.app.mods, self.game, fixable))
+            self.fix_all_health()
             return
         if a == inp.A and self.items:
             issue = self.items[self.list_sel]
@@ -1009,9 +1148,151 @@ class GameScreen(Screen):
             elif issue.data.get("url"):
                 self.app.open_url(issue.data["url"])
             elif issue.id.startswith("conflict:"):
-                self.choose_winner(issue)
+                self.conflict_menu(issue)
             else:
                 message(self.app, issue.title, issue.detail or "No automatic fix is available.")
+
+    # ---- Vortex-style rules: Suggest, Load After / Load Before, Fix all
+    def _mods_by_key(self) -> dict:
+        return {m.key: m for m in self.app.mods.list(self.game)}
+
+    def suggestion_for(self, issue) -> dict | None:
+        keys = issue.data.get("keys")
+        if not keys or not self.app.mods.orderable(self.game):
+            return None
+        by = self._mods_by_key()
+        if keys[0] not in by or keys[1] not in by:
+            return None
+        w, l, why = rules.suggest(by[keys[0]], by[keys[1]], self.requires)
+        return {"winner": w, "loser": l, "reason": why, "text": f"Suggested: {by[w].name} loads after {by[l].name}"}
+
+    def fix_all_health(self) -> None:
+        if self.busy:
+            return
+        fixable = [i for i in self.items if i.fix]
+        orderable = self.app.mods.orderable(self.game)
+        if not fixable and not (orderable and any(i.id.startswith("conflict:") for i in self.items)):
+            note = health.describe_manual(self.items)
+            message(self.app, "Nothing can be fixed automatically",
+                    note or "No problems were found - everything looks fine.")
+            return
+        self.busy = True
+        requires = dict(self.requires)
+
+        def work():
+            lines = [r for r in health.fix_all(self.app.mods, self.game, fixable) if r]
+            if orderable:
+                sugs = rules.unresolved_suggestions(self.app.mods, self.game, requires)
+                if sugs:
+                    res = rules.apply_suggestions(self.app.mods, self.game, sugs)
+                    lines.append(f"Applied {res['applied']} Load After rule(s), re-sorted the Load Order "
+                                 f"({res['moved']} mod(s) moved)")
+                    if res["skipped"]:
+                        lines.append(f"{res['skipped']} suggestion(s) skipped because they would form a loop")
+                    if res["left"]:
+                        lines.append(f"{res['left']} conflict(s) still need your decision")
+                    else:
+                        lines.append("All conflicts are resolved")
+            return lines
+
+        def ok(lines):
+            self.busy = False
+            self.load()
+            message(self.app, "Fix all", "\n".join("- " + l for l in lines) or "Nothing changed.")
+
+        def fail(e):
+            self.busy = False
+            self.app.toast(str(e), "error")
+
+        run_async(self.app, work, ok, fail)
+
+    def conflict_menu(self, issue) -> None:
+        """A on a conflict card: Suggest, Load After / Load Before, or the classic Choose Winner."""
+        if not self.app.mods.orderable(self.game):
+            return self.choose_winner(issue)
+        keys = issue.data.get("keys") or []
+        by = self._mods_by_key()
+        if len(keys) != 2 or keys[0] not in by or keys[1] not in by:
+            message(self.app, "Conflict", "These mods no longer conflict. Rescan with Y.")
+            return
+        a, b = by[keys[0]], by[keys[1]]
+        sug = self.suggestion_for(issue)
+        items = []
+        if sug:
+            items.append((sug["text"] + f"  ({sug['reason']})",
+                          lambda: self.set_pair_rule(sug["winner"], sug["loser"], "after")))
+        items += [(f"{a.name} loads after {b.name}", lambda: self.set_pair_rule(a.key, b.key, "after")),
+                  (f"{b.name} loads after {a.name}", lambda: self.set_pair_rule(b.key, a.key, "after")),
+                  ("Show them in Load Order", lambda: (setattr(self, "conflicts_only", True), self.set_tab("order"))),
+                  ("Cancel", None)]
+        self.app.push(MenuDialog(self.app, "Resolve conflict", items, width=820,
+                                 message="Pick which mod loads after (and so overrides) the other. "
+                                         "The Load Order is sorted from all rules."))
+
+    def set_pair_rule(self, a: str, b: str, relation: str) -> None:
+        """Store 'a loads after b' / 'a loads before b' / 'no rule', then re-sort the Load Order."""
+        by = self._mods_by_key()
+        name = lambda k: by[k].name if k in by else k  # noqa: E731
+
+        def work():
+            cyc = rules.set_rule(self.app.mods, self.game, a, b, relation)
+            if cyc:
+                return cyc, None
+            return None, rules.apply_rules(self.app.mods, self.game)
+
+        def ok(res):
+            cyc, applied = res
+            if cyc:
+                loop = " -> ".join(name(k) for k in cyc + cyc[:1])
+                confirm(self.app, "Cyclic rules", f"This rule would form a loop: {loop}.\n"
+                        "Reverse the conflicting rule so the new one fits?",
+                        lambda: self._reverse_rule(a, b, relation), yes="Reverse rule", no="Cancel")
+                return
+            self.app.toast({"after": f"{name(a)} now loads after {name(b)}",
+                            "before": f"{name(a)} now loads before {name(b)}", "none": "Rule removed"}[relation]
+                           + (f" ({applied[0]} moved)" if applied and applied[0] else ""), "ok", 4)
+            self.load()
+
+        run_async(self.app, work, ok, lambda e: self.app.toast(str(e), "error"))
+
+    def _reverse_rule(self, a: str, b: str, relation: str) -> None:
+        def work():
+            rules.reverse_conflicting(self.app.mods, self.game, a, b, relation)
+            return rules.apply_rules(self.app.mods, self.game)
+
+        run_async(self.app, work, lambda r: (self.app.toast("Conflicting rule reversed", "ok", 4), self.load()),
+                  lambda e: self.app.toast(str(e), "error"))
+
+    def mod_rules_menu(self, mod) -> None:
+        """Lightning icon: see and change the Load After / Load Before rules of one mod."""
+        st = self.rule_idx.get(mod.key)
+        if not st:
+            return
+        by = self._mods_by_key()
+        rl = rules.rules_of(self.app.mods, self.game)
+        items = []
+        for k, tag in [(k, "!") for k in st["unresolved"]] + [(k, "ok") for k in st["resolved"]]:
+            if k not in by:
+                continue
+            rel = rules.rule_between(rl, mod.key, k)
+            cur = {"after": "loads after", "before": "loads before", "": "no rule"}[rel]
+            items.append((f"{'! ' if tag == '!' else ''}{by[k].name}  -  {cur}",
+                          (lambda k=k: self.pair_menu(mod, by[k]))))
+        items.append(("Close", None))
+        self.app.push(MenuDialog(self.app, f"Rules: {mod.name}", items, width=820,
+                                 message=f"{len(st['unresolved'])} unresolved, {len(st['resolved'])} resolved conflict(s). "
+                                         "Pick a mod to set its rule."))
+
+    def pair_menu(self, mod, other) -> None:
+        w, l, why = rules.suggest(mod, other, self.requires)
+        by = self._mods_by_key()
+        items = [(f"Suggest: {by[w].name} loads after {by[l].name}  ({why})",
+                  lambda: self.set_pair_rule(w, l, "after")),
+                 (f"{mod.name} loads after {other.name}", lambda: self.set_pair_rule(mod.key, other.key, "after")),
+                 (f"{mod.name} loads before {other.name}", lambda: self.set_pair_rule(mod.key, other.key, "before")),
+                 ("No rule", lambda: self.set_pair_rule(mod.key, other.key, "none")),
+                 ("Cancel", None)]
+        self.app.push(MenuDialog(self.app, f"{mod.name} / {other.name}", items, width=860))
 
     def choose_winner(self, issue) -> None:
         """Ask which of the conflicting mods should win, then reorder (or disable the others)."""
@@ -1025,12 +1306,16 @@ class GameScreen(Screen):
         def pick(m):
             others = [o.key for o in mods if o.key != m.key]
             if orderable:
-                def ok(n):
-                    self.app.toast(f"{m.name} now wins" + (f" (moved {n})" if n else " (already did)"), "ok", 4)
+                def work():
+                    sugs = [{"winner": m.key, "loser": o} for o in others]
+                    return rules.apply_suggestions(self.app.mods, self.game, sugs)
+
+                def ok(res):
+                    self.app.toast(f"{m.name} now loads after the others" + (f" ({res['moved']} moved)"
+                                                                           if res["moved"] else ""), "ok", 4)
                     self.load()
 
-                run_async(self.app, lambda: self.app.mods.make_winner(self.game, m.key, others), ok,
-                          lambda e: self.app.toast(str(e), "error"))
+                run_async(self.app, work, ok, lambda e: self.app.toast(str(e), "error"))
             else:
                 def work():
                     for k in others:
@@ -1172,12 +1457,24 @@ class GameScreen(Screen):
         self._count_local()
         self.app.toast("Refreshed", "info", 1.5)
 
+    def copy_launch_option(self) -> None:
+        """UE4SS / CNS mods need dwmapi loaded natively under Proton (xinput1_3 is left out so pads keep working)."""
+        ok = write_clipboard(engine.WINE_DLL_OVERRIDE)
+        message(self.app, "Steam launch option",
+                ("Copied to the clipboard:\n" if ok else "Could not reach the clipboard - type it by hand:\n")
+                + engine.WINE_DLL_OVERRIDE + "\n\nIn Steam: game > Properties > General > Launch Options, paste it. "
+                "UE4SS / CNS mods need it on SteamOS (xinput1_3 is deliberately left out so your controller keeps "
+                "working).")
+
     def options_menu(self) -> None:
         items = [
             ("Refresh", self.refresh),
             ("Mod profiles...", self.profiles_menu),
             ("Export mod list", self.export_list),
             ("Show paths", self.show_paths),
+        ] + ([("Copy Steam launch option (WINEDLLOVERRIDES)", self.copy_launch_option)]
+             if engine.wants_dll_override(self.game, self.game.game_dir(self.app.settings.extra_library_paths))
+             else []) + [
             ("Edit game profile / paths", lambda: self.app.push(GameFormScreen(self.app, self.game))),
             ("Game page on Nexus Mods",
              lambda: self.app.open_url(f"https://www.nexusmods.com/{self.game.nexus_domain}")),
@@ -1209,20 +1506,30 @@ class GameScreen(Screen):
         if self.is_list_tab():
             self.list_scroll = max(0.0, self.list_scroll - dy)
             return
-        if (self._car_rect is not None and self._down_pos is not None
+        if self.view == "cols":
+            self.cgrid.drag(dy, len(self.cols))
+            if dy < 0:
+                self._more_cols_if_near_end() if self.cgrid.target >= self.cgrid.content_h(len(self.cols)) \
+                    - self.cgrid.view_h - 60 else None
+            return
+        if (self.view == "page" and self._car_rect is not None and self._down_pos is not None
                 and self._car_rect.collidepoint(self._down_pos)):
             self.col_scroll_by(-dx)
             self.col_scroll = self.col_target
             return
         self.grid.drag(dy, len(self.items))
         if (dy < 0 and not self.loading and len(self.items) < self.total and self.grid.target > 0 and
-                self.grid.target >= GRID_PAD + ((len(self.items) + self.COLS - 1) // self.COLS) *
+                self.grid.target >= self.grid.pad + ((len(self.items) + self.COLS - 1) // self.COLS) *
                 (self.grid.cell_h + self.grid.gap) - self.grid.view_h - 40):
             self.load(more=True)
 
     def update(self, dt) -> None:
+        if self.view == "page" and self.tab_id == "browse":
+            self.grid.pad = self._page_pad()
         self.grid.clamp(len(self.items))
         self.grid.update(dt)
+        self.cgrid.clamp(len(self.cols))
+        self.cgrid.update(dt)
         self.col_target = max(0.0, min(self.col_target, self._col_max()))
         self.col_scroll += (self.col_target - self.col_scroll) * min(1.0, dt * 14)
         if abs(self.col_target - self.col_scroll) < 0.5:
@@ -1327,77 +1634,108 @@ class GameScreen(Screen):
         gfx.text(surf, text, r.center, 15, gfx.TEXT, bold=True, anchor="center")
         self.add_hit(r.inflate(6, 10), fn)
 
+    def _search_bar(self, surf, r, focused: bool) -> None:
+        gfx.rrect(surf, gfx.PANEL, r, 14)
+        gfx.rrect(surf, gfx.ACCENT if focused else gfx.LINE, r, 14, width=2 if focused else 1)
+        gfx.circle(surf, gfx.DIM, (r.x + 28, r.centery - 2), 8, 2)
+        gfx.line(surf, gfx.DIM, (r.x + 34, r.centery + 4), (r.x + 41, r.centery + 11), 2)
+        if self.search:
+            gfx.text(surf, self.search, (r.x + 56, r.centery), 19, gfx.TEXT, anchor="midleft", max_w=r.w - 190)
+        else:
+            gfx.text(surf, "Search by name - or type a mod ID / paste a Nexus link",
+                     (r.x + 56, r.centery), 18, gfx.FAINT, anchor="midleft", max_w=r.w - 80)
+        self.add_hit(r, lambda: (setattr(self, "bfocus", "search"), setattr(self, "focus_tabs", False),
+                                 self.open_search()))
+        if self.search:
+            xb = pygame.Rect(r.right - 118, r.y + 6, 104, 36)
+            gfx.button(surf, xb, "Clear", self.t, size=16)
+            self.add_hit(xb, lambda: self.set_search(""))
+
+    def _section_header(self, surf, x, y, label, count, focused, fn, chip_label, chip_fn, right) -> None:
+        """'Collections >' / 'Mods >': focusable and tappable; opens the full-screen view."""
+        w = gfx.text_size(label, 22, True)[0] + 56
+        hr = pygame.Rect(x - 6, y - 6, w + 70, 38)
+        if focused:
+            gfx.rrect(surf, gfx.ACCENT, hr, 12, width=2)
+        gfx.section_title(surf, label, (x, y), 22)
+        ax = x + w - 20
+        gfx.polygon(surf, gfx.ACCENT, [(ax, y + 6), (ax + 9, y + 15), (ax, y + 24)])
+        if count:
+            gfx.text(surf, f"{count}", (ax + 24, y + 5), 16, gfx.FAINT)
+        self.add_hit(hr, fn)
+        self._chip(surf, right, y - 3, chip_label, chip_fn)
+
+    def _draw_nothing(self, surf, area) -> None:
+        box = pygame.Rect(area.x, area.y + 90, area.w, 200)
+        gfx.text(surf, "No mods found. Try changing the search or sort order.", (box.centerx, box.y + 40), 22,
+                 gfx.TEXT, anchor="center", max_w=box.w - 80)
+        b = pygame.Rect(0, 0, 220, 52)
+        b.center = (box.centerx, box.y + 110)
+        gfx.button(surf, b, "Clear search", self.t, primary=True, size=19)
+        self.add_hit(b, lambda: self.set_search(""))
+
     def _draw_browse(self, surf, area) -> None:
+        if self.view != "page":
+            return self._draw_full(surf, area)
         g = self.grid
         g.view_h = area.h
+        g.pad = self._page_pad()
         self.col_area_w = area.w
+        shown = not self._cols_hidden()
         sc = int(g.scroll)
         clip = gfx.get_clip(surf)
         gfx.set_clip(surf, area.inflate(12, 12))
         focus_page = not self.focus_tabs
-        # --- search bar
-        sb = pygame.Rect(area.x, area.y - sc, area.w, 48)
-        gfx.rrect(surf, gfx.PANEL, sb, 14)
-        gfx.rrect(surf, gfx.ACCENT if (focus_page and self.bfocus == "search") else gfx.LINE, sb, 14,
-                  width=2 if (focus_page and self.bfocus == "search") else 1)
-        gfx.circle(surf, gfx.DIM, (sb.x + 28, sb.centery - 2), 8, 2)
-        gfx.line(surf, gfx.DIM, (sb.x + 34, sb.centery + 4), (sb.x + 41, sb.centery + 11), 2)
-        if self.search:
-            gfx.text(surf, self.search, (sb.x + 56, sb.centery), 19, gfx.TEXT, anchor="midleft", max_w=sb.w - 190)
-        else:
-            gfx.text(surf, "Search mods and collections - or type a mod ID / paste a Nexus link",
-                     (sb.x + 56, sb.centery), 18, gfx.FAINT, anchor="midleft", max_w=sb.w - 80)
-        self.add_hit(sb, lambda: (setattr(self, "bfocus", "search"), setattr(self, "focus_tabs", False),
-                                  self.open_search()))
-        if self.search:
-            xb = pygame.Rect(sb.right - 118, sb.y + 6, 104, 36)
-            gfx.button(surf, xb, "Clear", self.t, size=16)
-            self.add_hit(xb, lambda: self.set_search(""))
-        # --- collections carousel
-        hy = area.y + 62 - sc
-        gfx.section_title(surf, "Collections", (area.x, hy), 22)
-        if self.cols_total:
-            gfx.text(surf, f"{self.cols_total}", (area.x + 168, hy + 5), 16, gfx.FAINT)
-        self._chip(surf, area.right, hy - 3, COLLECTION_SORT_LABELS.get(self.col_sort, "Sort"), self.sort_collections)
-        car = pygame.Rect(area.x, area.y + 100 - sc, area.w, COL_CH)
-        self._car_rect = car.clip(area)
-        if self.cols:
-            registry = self.app.mods.collections(self.game)
-            c_clip = gfx.get_clip(surf)
-            gfx.set_clip(surf, car.clip(area).inflate(8, 8) if car.clip(area).h > 0 else car)
-            for i, c in enumerate(self.cols):
-                r = pygame.Rect(car.x - int(self.col_scroll) + i * (COL_CW + COL_GAP), car.y, COL_CW, COL_CH)
-                if r.right < car.x - 10 or r.x > car.right + 10:
-                    continue
-                focused = focus_page and self.bfocus == "cols" and i == self.col_sel
-                self._draw_col_tile(surf, r, c, focused, c["slug"] in registry)
-                self.add_hit(r.clip(area), (lambda k=i: self._tap_col(k)))
-            gfx.set_clip(surf, c_clip)
-            if self._col_max() > 0:
-                for side, d in ((car.x + 4, -1), (car.right - 4 - 44, 1)):
-                    if (d < 0 and self.col_scroll < 4) or (d > 0 and self.col_scroll > self._col_max() - 4):
+        f = self.bfocus if focus_page else ""
+        self._car_rect = None
+        self._search_bar(surf, pygame.Rect(area.x, area.y - sc, area.w, 48), f == "search")
+        if self._nothing_found():
+            self._draw_nothing(surf, area)
+            gfx.set_clip(surf, clip)
+            return
+        my = area.y + 62 - sc
+        if shown:
+            hy = my
+            self._section_header(surf, area.x, hy, "Collections", self.cols_total, f == "h_cols",
+                                 lambda: self.set_view("cols"), COLLECTION_SORT_LABELS.get(self.col_sort, "Sort"),
+                                 self.sort_collections, area.right)
+            car = pygame.Rect(area.x, area.y + 100 - sc, area.w, COL_CH)
+            self._car_rect = car.clip(area)
+            if self.cols:
+                registry = self.app.mods.collections(self.game)
+                c_clip = gfx.get_clip(surf)
+                gfx.set_clip(surf, car.clip(area).inflate(8, 8) if car.clip(area).h > 0 else car)
+                for i, c in enumerate(self.cols):
+                    r = pygame.Rect(car.x - int(self.col_scroll) + i * (COL_CW + COL_GAP), car.y, COL_CW, COL_CH)
+                    if r.right < car.x - 10 or r.x > car.right + 10:
                         continue
-                    ar = pygame.Rect(side, car.centery - 22, 44, 44)
-                    gfx.alpha_fill(surf, (0, 0, 0), ar, 170, 22)
-                    cx, cy = ar.center
-                    gfx.polygon(surf, gfx.TEXT, [(cx - 5 * d, cy - 10), (cx - 5 * d, cy + 10), (cx + 8 * d, cy)])
-                    self.add_hit(ar.inflate(8, 24).clip(area),
-                                 (lambda dd=d: self.col_scroll_by(dd * (COL_CW + COL_GAP) * 2)))
-        elif self.cols_loading:
-            gfx.spinner(surf, car.center, self.t)
-        else:
-            gfx.text(surf, self.cols_err or "No collections found" + (" for this search" if self.search else ""),
-                     (car.x + 6, car.centery), 18, gfx.ERR if self.cols_err else gfx.DIM, anchor="midleft",
-                     max_w=car.w - 12)
-        if self.cols_loading and self.cols:
-            gfx.spinner(surf, (car.right - 30, hy + 12), self.t, 10, gfx.FAINT)
-        # --- mods grid
-        my = area.y + 328 - sc
-        gfx.section_title(surf, "Mods", (area.x, my), 22)
-        if self.total:
-            gfx.text(surf, f"{self.total}", (area.x + 80, my + 5), 16, gfx.FAINT)
-        self._chip(surf, area.right, my - 3, SORT_LABELS.get(self.sort, "Sort"), self.sort_mods)
-        gx = area.y + GRID_PAD - sc
+                    self._draw_col_tile(surf, r, c, f == "cols" and i == self.col_sel, c["slug"] in registry)
+                    self.add_hit(r.clip(area), (lambda k=i: self._tap_col(k)))
+                gfx.set_clip(surf, c_clip)
+                if self._col_max() > 0:
+                    for side, d in ((car.x + 4, -1), (car.right - 4 - 44, 1)):
+                        if (d < 0 and self.col_scroll < 4) or (d > 0 and self.col_scroll > self._col_max() - 4):
+                            continue
+                        ar = pygame.Rect(side, car.centery - 22, 44, 44)
+                        gfx.alpha_fill(surf, (0, 0, 0), ar, 170, 22)
+                        cx, cy = ar.center
+                        gfx.polygon(surf, gfx.TEXT, [(cx - 5 * d, cy - 10), (cx - 5 * d, cy + 10), (cx + 8 * d, cy)])
+                        self.add_hit(ar.inflate(8, 24).clip(area),
+                                     (lambda dd=d: self.col_scroll_by(dd * (COL_CW + COL_GAP) * 2)))
+            elif self.cols_loading:
+                gfx.spinner(surf, car.center, self.t)
+            else:
+                gfx.text(surf, self.cols_err or "No collections found", (car.x + 6, car.centery), 18,
+                         gfx.ERR if self.cols_err else gfx.DIM, anchor="midleft", max_w=car.w - 12)
+            my = area.y + 328 - sc
+        self._section_header(surf, area.x, my, "Mods", self.total, f == "h_mods", lambda: self.set_view("mods"),
+                             SORT_LABELS.get(self.sort, "Sort"), self.sort_mods, area.right)
+        self._draw_mod_cards(surf, area, area.y + g.pad - sc, f == "mods")
+        gfx.set_clip(surf, clip)
+        gfx.scrollbar(surf, area, g.scroll, g.content_h(len(self.items)), area.h, gap=6)
+
+    def _draw_mod_cards(self, surf, area, gx, focused_grid) -> None:
+        g = self.grid
         gap = g.gap
         cw = (area.w - (self.COLS - 1) * gap) // self.COLS
         if not self.items:
@@ -1408,21 +1746,63 @@ class GameScreen(Screen):
                 self._empty(surf, box, "Could not load the mod list", self.error)
             else:
                 self._empty(surf, box, "No mods found", "Change the search or the sort order.")
-        else:
-            installed = self.installed_ids()
-            for i, m in enumerate(self.items):
-                r = pygame.Rect(area.x + (i % self.COLS) * (cw + gap), gx + (i // self.COLS) * (g.cell_h + gap),
+            return
+        installed = self.installed_ids()
+        for i, m in enumerate(self.items):
+            r = pygame.Rect(area.x + (i % self.COLS) * (cw + gap), gx + (i // self.COLS) * (g.cell_h + gap), cw, g.cell_h)
+            if r.bottom < area.y - 10 or r.top > area.bottom + 10:
+                continue
+            self._draw_card(surf, r, m, focused_grid and i == g.sel, m["mod_id"] in installed)
+            self.add_hit(r.clip(area), (lambda k=i: self._tap_card(k)))
+        if self.loading:
+            gfx.spinner(surf, (area.centerx, min(area.bottom - 30, gx + g.content_h(len(self.items)) - g.pad + 20)), self.t)
+
+    def _draw_full(self, surf, area) -> None:
+        """All collections (multi-row grid) or all mods, full screen, with search and sort."""
+        cols = self.view == "cols"
+        g = self.cgrid if cols else self.grid
+        g.view_h = area.h
+        g.pad = 64
+        sc = int(g.scroll)
+        clip = gfx.get_clip(surf)
+        gfx.set_clip(surf, area.inflate(12, 12))
+        focus_page = not self.focus_tabs
+        chip_label = (COLLECTION_SORT_LABELS.get(self.col_sort, "Sort") if cols else SORT_LABELS.get(self.sort, "Sort"))
+        text = f"{chip_label}  v"
+        cw_ = gfx.text_size(text, 15, True)[0] + 28
+        self._search_bar(surf, pygame.Rect(area.x, area.y - sc, area.w - cw_ - 14, 48),
+                         focus_page and self.bfocus == "search")
+        self._chip(surf, area.right, area.y - sc + 8, chip_label, self.sort_collections if cols else self.sort_mods)
+        items = self.cols if cols else self.items
+        gx = area.y + 64 - sc
+        if cols:
+            registry = self.app.mods.collections(self.game)
+            cw = (area.w - (self.COLS - 1) * g.gap) // self.COLS
+            if not items:
+                box = pygame.Rect(area.x, gx, area.w, 150)
+                if self.cols_loading:
+                    gfx.spinner(surf, box.center, self.t)
+                else:
+                    self._empty(surf, box, self.cols_err or "No collections found",
+                                "Change the search or the sort order.")
+            for i, c in enumerate(items):
+                r = pygame.Rect(area.x + (i % self.COLS) * (cw + g.gap), gx + (i // self.COLS) * (g.cell_h + g.gap),
                                 cw, g.cell_h)
                 if r.bottom < area.y - 10 or r.top > area.bottom + 10:
                     continue
-                focused = focus_page and self.bfocus == "mods" and i == g.sel
-                self._draw_card(surf, r, m, focused, m["mod_id"] in installed)
-                self.add_hit(r.clip(area), (lambda k=i: self._tap_card(k)))
-            if self.loading:
-                gfx.spinner(surf, (area.centerx, min(area.bottom - 30, gx + g.content_h(len(self.items)) - GRID_PAD
-                                                      + 20)), self.t)
+                self._draw_col_tile(surf, r, c, focus_page and self.bfocus == "cols" and i == g.sel,
+                                    c["slug"] in registry)
+                self.add_hit(r.clip(area), (lambda k=i: (setattr(self.cgrid, "sel", k), setattr(self, "bfocus", "cols"),
+                                                         self._open_collection(k))))
+            if self.cols_loading and items:
+                gfx.spinner(surf, (area.centerx, area.bottom - 30), self.t)
+        else:
+            if not items and not self.loading and self.search:
+                self._draw_nothing(surf, area)
+            else:
+                self._draw_mod_cards(surf, area, gx, focus_page and self.bfocus == "mods")
         gfx.set_clip(surf, clip)
-        gfx.scrollbar(surf, area, g.scroll, g.content_h(len(self.items)), area.h, gap=6)
+        gfx.scrollbar(surf, area, g.scroll, g.content_h(len(items)), area.h, gap=6)
 
     def _tap_card(self, k: int) -> None:
         self.grid.sel = k
@@ -1495,6 +1875,8 @@ class GameScreen(Screen):
         if tab == "updates":
             return self.update_rows()
         if tab == "local":
+            if self.dl_view == "history":
+                return self.hist
             tasks = [{"kind": "task", "task": t} for t in reversed(self.app.downloads.tasks)]
             return tasks + self.items
         return self.items
@@ -1525,16 +1907,24 @@ class GameScreen(Screen):
                      (255, 255, 255) if banner[1] == gfx.ACCENT else gfx.BG, bold=True, anchor="midleft",
                      max_w=br.w - 36)
             area = pygame.Rect(area.x, area.y + 50, area.w, area.h - 50)
-        if tab == "local":
+        if tab == "local" and self.dl_view == "history":
+            area = self._toolbar(surf, area, [
+                ("Queue & files", lambda: self.set_dl_view("files"), False, True),
+                (f"History ({len(self.hist)})", lambda: None, True, True),
+                ("Clear history", self.clear_history, False, bool(self.hist)),
+            ])
+        elif tab == "local":
             files = self.items
             allsel = bool(files) and self.selected >= {i["path"] for i in files}
             nsel = len(self.selected)
             fin = self.app.downloads.finished_count()
             area = self._toolbar(surf, area, [
-                ("Install from file", self.install_from_file, True, True),
+                ("Queue & files", lambda: None, True, True),
+                (f"History ({len(self.hist)})", lambda: self.set_dl_view("history"), False, True),
+                ("Install from file", self.install_from_file, False, True),
                 ("Select none" if allsel else "Select all", self.select_all, False, bool(files)),
                 (f"Delete selected ({nsel})", lambda: self.delete_files(
-                    [i["path"] for i in files if i["path"] in self.selected], "Selected archives"), True, nsel > 0),
+                    [i["path"] for i in files if i["path"] in self.selected], "Selected archives"), False, nsel > 0),
                 (f"Delete all ({len(files)})", lambda: self.delete_files([i["path"] for i in files], "All archives"),
                  False, bool(files)),
                 (f"Clear finished ({fin})", self.clear_finished, False, fin > 0),
@@ -1581,6 +1971,8 @@ class GameScreen(Screen):
                 self.add_hit(r.clip(area), (lambda k=i: self._tap_row(k)))     # first: buttons drawn later win
             if tab == "local" and item.get("kind") == "task":
                 self._row_task(surf, r, item["task"], i, focused)
+            elif tab == "local" and item.get("kind") == "hist":
+                self._row_hist(surf, r, item, i, focused)
             else:
                 getattr(self, "_row_" + tab)(surf, r, item, i, focused)
             if focused:
@@ -1625,6 +2017,9 @@ class GameScreen(Screen):
         elif tab == "updates":
             self._empty(surf, area, "All mods are up to date",
                         "Only mods installed from Nexus Mods (with a mod ID) are checked.")
+        elif tab == "local" and self.dl_view == "history":
+            self._empty(surf, area, "No download history yet",
+                        f"Mods you download or install for {self.game.name} will be listed here.")
         else:
             self._empty(surf, area, "No archives or tasks",
                         "Downloads and installs show up here, together with archives (.zip/.7z/.rar) you saved "
@@ -1688,7 +2083,18 @@ class GameScreen(Screen):
         self.add_hit(db, lambda m=mod: self.app.push(ModInspectScreen(self.app, self.game, m.key,
                                                                       on_change=self.on_resume)))
         cf = self.conflict_idx.get(mod.key) if mod.enabled else None
-        if cf:
+        st = self.rule_idx.get(mod.key) if mod.enabled else None
+        if st:                                            # lightning: unresolved (orange) / resolved (green)
+            bad = bool(st["unresolved"])
+            bd = pygame.Rect(r.right - 16 - 100 - 8 - 100 - 10 - 46, r.centery - 20, 40, 40)
+            gfx.circle(surf, gfx.PANEL_HI, bd.center, 20)
+            gfx.circle(surf, gfx.WARN if bad else gfx.OK, bd.center, 20, 2)
+            col = gfx.WARN if bad else gfx.OK
+            cx, cy = bd.center
+            gfx.polygon(surf, col, [(cx + 3, cy - 13), (cx - 8, cy + 2), (cx - 1, cy + 2), (cx - 4, cy + 13),
+                                    (cx + 8, cy - 3), (cx + 1, cy - 3)])
+            self.add_hit(bd.inflate(10, 10), lambda m=mod: self.mod_rules_menu(m))
+        elif cf:
             bd = pygame.Rect(r.right - 16 - 100 - 8 - 100 - 10 - 132, r.centery - 16, 132, 32)
             gfx.rrect(surf, gfx.WARN, bd, 16)
             gfx.text(surf, f"! {cf['files']} conflict(s)", bd.center, 15, gfx.BG, bold=True, anchor="center")
@@ -1748,16 +2154,29 @@ class GameScreen(Screen):
 
     def _row_health(self, surf, r, issue, i, focused) -> None:
         col = {"error": gfx.ERR, "warn": gfx.WARN, "info": gfx.ACCENT}.get(issue.severity, gfx.DIM)
-        gfx.circle(surf, col, (r.x + 30, r.centery), 10)
+        if issue.id.startswith("conflict:"):
+            cx, cy = r.x + 30, r.centery
+            gfx.polygon(surf, gfx.WARN, [(cx + 3, cy - 13), (cx - 8, cy + 2), (cx - 1, cy + 2), (cx - 4, cy + 13),
+                                         (cx + 8, cy - 3), (cx + 1, cy - 3)])
+        else:
+            gfx.circle(surf, col, (r.x + 30, r.centery), 10)
         gfx.text(surf, issue.title, (r.x + 58, r.y + 10), 19, bold=True, max_w=r.w - 260)
         first = issue.detail.split("\n")[0] if issue.detail else ""
-        gfx.text(surf, first, (r.x + 58, r.y + 40), 15, gfx.DIM, max_w=r.w - 260)
         conflict = issue.id.startswith("conflict:")
+        sug = self.suggestion_for(issue) if conflict else None
+        reserve = 440 if sug else 260
+        if sug:
+            first = first + "  |  " + sug["text"]
+        gfx.text(surf, first, (r.x + 58, r.y + 40), 15, gfx.DIM, max_w=r.w - reserve)
         if issue.fix or issue.data.get("url") or conflict:
             b = pygame.Rect(r.right - 16 - 150, r.centery - 24, 150, gfx.BTN_H)
-            gfx.button(surf, b, "Fix" if issue.fix else "Choose Winner" if conflict else "Open page", self.t,
+            gfx.button(surf, b, "Fix" if issue.fix else "Resolve" if conflict else "Open page", self.t,
                        primary=bool(issue.fix), size=17)
             self.add_hit(b, lambda k=i: (setattr(self, "list_sel", k), self._health_action(inp.A)))
+            if sug:
+                sb = pygame.Rect(b.x - 10 - 120, b.y, 120, gfx.BTN_H)
+                gfx.button(surf, sb, "Suggest", self.t, primary=True, size=17)
+                self.add_hit(sb, lambda sg=sug, iss=issue: (self.set_pair_rule(sg["winner"], sg["loser"], "after")))
 
     def _row_updates(self, surf, r, item, i, focused) -> None:
         if isinstance(item, dict):   # DeckNxMods itself
@@ -1776,8 +2195,13 @@ class GameScreen(Screen):
 
     def _row_task(self, surf, r, task, i, focused) -> None:
         col = {"done": gfx.OK, "error": gfx.ERR, "cancelled": gfx.DIM, "choose": gfx.WARN}.get(task.state, gfx.ACCENT)
-        right_w = 130 if task.active else 0
+        vm = bool(task.mod_id)
+        right_w = (130 if task.active else 0) + (140 if vm else 0)
         gfx.rrect(surf, col, (r.x, r.y + 12, 5, r.h - 24), 2)
+        if vm:
+            vb = pygame.Rect(r.right - 16 - 130 - (130 if task.active else 0), r.y + 14, 130, 44)
+            gfx.button(surf, vb, "View Mod", self.t, size=16)
+            self.add_hit(vb, (lambda tk=task: self.view_mod(tk.mod_id, tk.name, tk.thumbnail)))
         gfx.text(surf, task.name, (r.x + 22, r.y + 10), 19, bold=True, max_w=r.w - 360 - right_w)
         st = task.status
         if task.state == "downloading" and task.total_bytes:
@@ -1798,6 +2222,29 @@ class GameScreen(Screen):
             gfx.button(surf, xb, "Cancel", self.t, size=16)
             self.add_hit(xb, (lambda tk=task: tk.cancel.set()))
 
+    def _row_hist(self, surf, r, e, i, focused) -> None:
+        col = {"Installed": gfx.OK, "Failed": gfx.ERR}.get(e.get("status"), gfx.ACCENT)
+        gfx.rrect(surf, col, (r.x, r.y + 12, 5, r.h - 24), 2)
+        has = bool(e.get("mod_id"))
+        right = r.w - (190 if has else 40)
+        gfx.text(surf, e.get("name", "?"), (r.x + 22, r.y + 10), 20, bold=True, max_w=right - 150)
+        gfx.text(surf, e.get("status", ""), (r.x + right, r.y + 12), 16, col, anchor="topright")
+        bits = [time.strftime("%Y-%m-%d %H:%M", time.localtime(e.get("ts", 0)))]
+        if e.get("version"):
+            bits.append("v" + e["version"])
+        if e.get("mod_id"):
+            bits.append(f"mod #{e['mod_id']}")
+        if e.get("file_id"):
+            bits.append(f"file {e['file_id']}")
+        if e.get("file_name"):
+            bits.append(e["file_name"])
+        gfx.text(surf, "  |  ".join(bits), (r.x + 22, r.y + 42), 14, gfx.DIM, max_w=right)
+        if has:
+            vb = pygame.Rect(r.right - 16 - 130, r.centery - 24, 130, gfx.BTN_H)
+            gfx.button(surf, vb, "View Mod", self.t, primary=True, size=16)
+            self.add_hit(vb, (lambda k=i: (setattr(self, "list_sel", k), self.view_mod(
+                e["mod_id"], e.get("name", ""), e.get("thumbnail", "")))))
+
     def _row_local(self, surf, r, item, i, focused) -> None:
         meta = item["meta"]
         picked = item["path"] in self.selected
@@ -1811,16 +2258,23 @@ class GameScreen(Screen):
                                                                 self.toggle_select(p))))
         x0 = r.x + 66
         title = meta["name"] if meta else os.path.basename(item["path"])
-        gfx.text(surf, title, (x0, r.y + 10), 20, bold=True, max_w=r.w - 330)
+        gfx.text(surf, title, (x0, r.y + 10), 20, bold=True, max_w=r.w - (480 if meta else 330))
         sub = f"{os.path.dirname(item['path'])}  |  {time.strftime('%Y-%m-%d %H:%M', time.localtime(item['mtime']))}"
         if meta:
             sub = f"Nexus #{meta['mod_id']}  |  v{meta['version']}  |  " + sub
-        gfx.text(surf, sub, (x0, r.y + 42), 14, gfx.DIM, max_w=r.w - 330)
+        gfx.text(surf, sub, (x0, r.y + 42), 14, gfx.DIM, max_w=r.w - (480 if meta else 330))
+        shift = 0
+        if meta:                                              # View Mod sits left of the Install button
+            shift = 142 if not item["installed"] else 146
+            vx = r.right - 16 - 130 - (0 if item["installed"] else 160)
+            vb = pygame.Rect(vx, r.centery - 24, 130, gfx.BTN_H)
+            gfx.button(surf, vb, "View Mod", self.t, size=16)
+            self.add_hit(vb, (lambda m=meta: self.view_mod(m["mod_id"], m["name"])))
         if item["installed"]:
-            gfx.text(surf, human_size(item["size"]) + "  |  installed", (r.right - 20, r.centery), 16, gfx.OK,
+            gfx.text(surf, human_size(item["size"]) + "  |  installed", (r.right - 20 - shift, r.centery), 16, gfx.OK,
                      anchor="midright")
         else:
-            gfx.text(surf, human_size(item["size"]), (r.right - 182, r.centery), 16, gfx.DIM, anchor="midright")
+            gfx.text(surf, human_size(item["size"]), (r.right - 182 - shift, r.centery), 16, gfx.DIM, anchor="midright")
             b = pygame.Rect(r.right - 16 - 150, r.centery - 24, 150, gfx.BTN_H)
             gfx.button(surf, b, "Install", self.t, primary=True, size=17)
             self.add_hit(b, lambda k=i: (setattr(self, "list_sel", k), self.install_local(self._list_rows()[k])))

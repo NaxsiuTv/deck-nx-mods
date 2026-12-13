@@ -203,7 +203,8 @@ class ModManager:
         raw = self._raw(game)
         data = {"mods": [asdict(m) for m in mods], "order": [m.key for m in mods],
                 "vanilla": raw.get("vanilla", []) if vanilla is None else vanilla,
-                "collections": raw.get("collections", {}), "profiles": raw.get("profiles", {})}
+                "collections": raw.get("collections", {}), "profiles": raw.get("profiles", {}),
+                "rules": raw.get("rules", [])}
         self._cache.pop(path, None)
         config.atomic_write_json(path, data)
 

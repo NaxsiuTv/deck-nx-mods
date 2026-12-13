@@ -1265,3 +1265,205 @@ def test_install_script_preserves_existing_key():
     src = open(os.path.join(os.path.dirname(__file__), "..", "packaging", "install.sh"), encoding="utf-8").read()
     assert "Existing API key preserved" in src and "--ask-key" in src
     assert "rm -rf" in src and "CONFIG" not in src.split("rm -rf")[1].split("\n")[0]   # only the app folder is replaced
+
+
+# ------------------------------------------------------------------ v0.5.5
+def test_search_tokens_and_local_matching():
+    from decknxmods import nexus
+    assert nexus.search_tokens("Sana - The Healing Sign") == ["sana", "the", "healing", "sign"]
+    mod = {"name": "Sana - The Healing Sign", "summary": "heals Geralt"}
+    assert nexus.mod_matches(mod, nexus.search_tokens("sana the healing sign"))
+    assert nexus.mod_matches(mod, nexus.search_tokens("SIGN healing"))            # any order, any case
+    assert nexus.mod_matches(mod, ["geralt"])                                      # summary counts too
+    assert not nexus.mod_matches(mod, ["killable"])
+
+
+def test_search_mods_falls_back_to_local_scan(monkeypatch):
+    from decknxmods import nexus
+    c = nexus.NexusClient("")
+    calls = []
+    pool = [{"name": "Sana - The Healing Sign", "summary": ""}, {"name": "Other", "summary": ""}]
+
+    def fake_browse(domain, sort, search, show_adult, offset, count, language, extra=None):
+        calls.append(extra)
+        if extra is None:
+            return pool, len(pool)                    # the plain listing used by the local scan
+        if "name" in extra:
+            raise nexus.NexusError("boom")                # the wildcard filter errors out
+        return [], 0                                      # the other GraphQL attempts find nothing
+
+    monkeypatch.setattr(c, "browse", fake_browse)
+    mods, total = c.search_mods("witcher3", "sana the healing sign")
+    assert [m["name"] for m in mods] == ["Sana - The Healing Sign"] and total == 1
+    assert any(e and "nameStemmed" in e for e in calls) and any(e and "name" in e for e in calls)
+
+
+def test_search_mods_uses_graphql_when_it_answers(monkeypatch):
+    from decknxmods import nexus
+    c = nexus.NexusClient("")
+    seen = []
+    monkeypatch.setattr(c, "browse", lambda *a, extra=None, **k: (seen.append(extra), ([{"name": "x"}], 1))[1])
+    assert c.search_mods("witcher3", "killable guards")[1] == 1 and len(seen) == 1
+
+
+def test_history_log_is_per_game_and_seeded_once(env):
+    _, config, games, mm = env
+    from decknxmods import history
+    importlib.reload(history)
+    from types import SimpleNamespace
+    from decknxmods.modmanager import InstalledMod
+    w3 = SimpleNamespace(id="witcher3", nexus_domain="witcher3")
+    sb = SimpleNamespace(id="stellarblade", nexus_domain="stellarblade")
+    mods = [InstalledMod(key="a", name="Sana", mod_id=14041, file_id=1, version="1.0", installed_at=100.0),
+            InstalledMod(key="b", name="Manual", external=True)]
+    arch = [{"meta": {"name": "Killable Guards", "mod_id": 13156, "version": "2.0"}, "path": "/d/x.zip",
+             "mtime": 50.0, "installed": False}]
+    assert history.seed(w3, mods, arch) == 2
+    assert history.seed(w3, mods, arch) == 0                                   # only on the first run
+    history.record(w3, "New mod", 9, 2, "1.1", "Installed")
+    assert [e["name"] for e in history.load(w3)][0] == "New mod"
+    assert history.load(sb) == []                                              # other game: separate log
+    assert {e["status"] for e in history.load(w3)} >= {"Installed", "Downloaded"}
+    history.clear(w3)
+    assert history.load(w3) == [] and history.seed(w3, mods, arch) == 0
+
+
+def _rule_game(games, order="pak_prefix"):
+    return games.GameProfile.from_dict({"id": "g" + order, "name": "G", "load_order": order, "mod_path": "mods"})
+
+
+def _shared(keys, t=0.0):
+    from decknxmods.modmanager import InstalledMod
+    return [InstalledMod(key=k, name=n, files=[f"mods/{k}/shared.txt", f"mods/{k}/own_{k}.txt"], installed_at=t + i)
+            for i, (k, n) in enumerate(keys)]
+
+
+def test_rules_topological_order_and_cycles():
+    from decknxmods import rules
+    order, cyc = rules.sequence_order(["a", "b", "c"], [("a", "c")], witcher=False)   # a loads after c
+    assert order == ["b", "c", "a"] and not cyc                                       # stable: b stays first
+    order, _ = rules.sequence_order(["a", "b", "c"], [("a", "c")], witcher=True)       # Witcher: winner higher up
+    assert order.index("a") < order.index("c")
+    loop = [("a", "b"), ("b", "c"), ("c", "a")]
+    _, cyc = rules.sequence_order(["a", "b", "c"], loop, False)
+    assert cyc and set(cyc[0]) == {"a", "b", "c"}
+    assert rules.would_cycle([("b", "a")], "a", "b")                                   # a>b closes the loop with b>a
+    assert not rules.would_cycle([("b", "a")], "b", "a")
+
+
+def test_rules_conflict_states_suggest_and_fix_all(env):
+    _, config, games, mm = env
+    from decknxmods import rules, health
+    importlib.reload(rules)
+    importlib.reload(health)
+    g = _rule_game(games)
+    m = mm.ModManager(config.Settings.load())
+    m.apply_order = lambda game: ""
+    m._save(g, _shared([("a", "Alpha"), ("b", "Beta Compatibility Patch"), ("c", "Gamma")]))
+    pairs = rules.shared_pairs(m, g)
+    assert len(pairs) == 3                                                             # all share shared.txt
+    assert set(rules.pair_state(m, g).values()) == {"unresolved"}
+    by = {x.key: x for x in m.list(g)}
+    w, l, why = rules.suggest(by["a"], by["b"])                                        # patch keyword wins
+    assert (w, l) == ("b", "a") and "patch" in why
+    w, l, _ = rules.suggest(by["a"], by["c"])                                          # newer install wins
+    assert (w, l) == ("c", "a")
+    by["a"].mod_id, by["c"].mod_id = 1, 2
+    assert rules.suggest(by["a"], by["c"], {1: {2}})[:2] == ("a", "c")                 # a requires c -> a after c
+    sugs = rules.unresolved_suggestions(m, g)
+    assert len(sugs) == 3 and all(s_["text"].startswith("Suggested: ") for s_ in sugs)
+    res = rules.apply_suggestions(m, g, sugs)                                          # Fix all
+    assert res["left"] == 0 and res["applied"] == 3 and not res["cycles"]
+    assert set(rules.pair_state(m, g).values()) == {"resolved"}
+    assert rules.mod_status(m, g)["a"]["resolved"] and not rules.mod_status(m, g)["a"]["unresolved"]
+    # a manual move that contradicts a rule makes the pair unresolved again
+    m._save(g, list(reversed(m.list(g))))
+    assert "unresolved" in rules.pair_state(m, g).values()
+    assert all(v["unresolved"] for v in rules.mod_status(m, g).values())
+    rules.set_rule(m, g, "a", "b", "none")
+    assert rules.rule_between(rules.rules_of(m, g), "a", "b") == ""
+
+
+def test_health_lists_only_unresolved_pairs(env, tmp_path):
+    _, config, games, mm = env
+    from decknxmods import rules, health
+    importlib.reload(rules)
+    importlib.reload(health)
+    root = tmp_path / "game"
+    (root / "mods").mkdir(parents=True)
+    g = _rule_game(games)
+    g.install_path = str(root)
+    m = mm.ModManager(config.Settings.load())
+    m.apply_order = lambda game: ""
+    m._save(g, _shared([("a", "Alpha"), ("b", "Beta")]))
+    g.game_dir = lambda extra=None: str(root)
+    conflicts = [i for i in health.scan(m, g) if i.id.startswith("conflict:")]
+    assert len(conflicts) == 1 and conflicts[0].data["keys"] == ["a", "b"]
+    rules.apply_suggestions(m, g, rules.unresolved_suggestions(m, g))
+    assert not [i for i in health.scan(m, g) if i.id.startswith("conflict:")]          # resolved: gone from Health
+
+
+def test_rule_cycle_is_reported_reversed_and_broken(env):
+    _, config, games, mm = env
+    from decknxmods import rules
+    importlib.reload(rules)
+    g = _rule_game(games)
+    m = mm.ModManager(config.Settings.load())
+    m.apply_order = lambda game: ""
+    m._save(g, _shared([("a", "A"), ("b", "B"), ("c", "C")]))
+    assert rules.set_rule(m, g, "b", "a", "after") is None                             # b after a
+    assert rules.set_rule(m, g, "c", "b", "after") is None                             # c after b
+    cyc = rules.set_rule(m, g, "a", "c", "after")                                      # a after c would loop
+    assert cyc and set(cyc) == {"a", "b", "c"}
+    rules.reverse_conflicting(m, g, "a", "c", "after")
+    assert not rules.find_cycles(rules.rules_of(m, g))
+    assert rules.rule_between(rules.rules_of(m, g), "a", "c") == "after"
+    # existing loops (e.g. from an old profile) can be broken automatically
+    rules._store(m, g, [("a", "b"), ("b", "c"), ("c", "a")])
+    assert rules.find_cycles(rules.rules_of(m, g))
+    assert rules.break_cycles(m, g) == 1 and not rules.find_cycles(rules.rules_of(m, g))
+
+
+def test_rules_survive_registry_saves(env):
+    _, config, games, mm = env
+    from decknxmods import rules
+    importlib.reload(rules)
+    g = _rule_game(games)
+    m = mm.ModManager(config.Settings.load())
+    m.apply_order = lambda game: ""
+    m._save(g, _shared([("a", "A"), ("b", "B")]))
+    rules.set_rule(m, g, "a", "b", "after")
+    m._save(g, m.list(g))                                                              # any later save keeps the rules
+    assert rules.rules_of(m, g) == [("a", "b")]
+
+
+def test_dll_override_option_for_unreal_games(tmp_path):
+    from types import SimpleNamespace
+    from decknxmods import engine
+    assert engine.WINE_DLL_OVERRIDE == 'WINEDLLOVERRIDES="dwmapi=n,b" %command%'
+    assert "xinput1_3" not in engine.WINE_DLL_OVERRIDE
+    assert engine.wants_dll_override(SimpleNamespace(id="stellarblade", engine=""), None)
+    assert engine.wants_dll_override(SimpleNamespace(id="x", engine="unreal"), None)
+    assert not engine.wants_dll_override(SimpleNamespace(id="x", engine="unity"), str(tmp_path))
+    (tmp_path / "Game" / "Binaries" / "Win64").mkdir(parents=True)
+    (tmp_path / "Game" / "Binaries" / "Win64" / "dwmapi.dll").write_bytes(b"x")
+    assert engine.wants_dll_override(SimpleNamespace(id="x", engine="unity"), str(tmp_path))
+
+
+def test_download_row_and_empty_search_logic(env):
+    pytest.importorskip("pygame")
+    from types import SimpleNamespace
+    from decknxmods.ui import gamescreen
+    fake = SimpleNamespace(search="zzz", cols=[], cols_loading=False, items=[], loading=False)
+    fake._cols_hidden = lambda: gamescreen.GameScreen._cols_hidden(fake)
+    assert gamescreen.GameScreen._cols_hidden(fake)                                    # searching, no collections
+    assert gamescreen.GameScreen._nothing_found(fake)                                  # and no mods: one message
+    fake.items = [1]
+    assert not gamescreen.GameScreen._nothing_found(fake)
+    fake.search = ""
+    assert not gamescreen.GameScreen._cols_hidden(fake)                                # not searching: always shown
+    task = SimpleNamespace(kind="task", task=SimpleNamespace(mod_id=5, name="N", thumbnail="t"))
+    assert gamescreen.GameScreen._row_mod_ref(fake, {"kind": "task", "task": task.task}) == (5, "N", "t")
+    assert gamescreen.GameScreen._row_mod_ref(fake, {"kind": "hist", "mod_id": 7, "name": "H"}) == (7, "H", "")
+    assert gamescreen.GameScreen._row_mod_ref(
+        fake, {"kind": "file", "meta": {"mod_id": 9, "name": "F"}}) == (9, "F", "")

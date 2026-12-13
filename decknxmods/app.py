@@ -410,6 +410,8 @@ class App:
                         top.pointer_move(self.to_logical(ev.pos))
                     elif ev.type == pg.MOUSEWHEEL:
                         top.on_wheel(ev.y)
+                elif ev.type == getattr(pg, "WINDOWFOCUSGAINED", -1):
+                    top.on_focus_gain()
                 elif ev.type == pg.TEXTINPUT and self.inputs.text_mode:
                     top.handle_text(ev.text)
                 else:
@@ -536,6 +538,23 @@ def _selftest() -> int:
         gs.tab = i
         gs.load()
         app.run(max_frames=2)
+    # Browse views with data: page, all collections, all mods, empty search
+    gs.tab = 0
+    gs.req += 1
+    gs.items = [dict(sample, mod_id=i, name=f"Mod {i}") for i in range(40)]
+    gs.total = 40
+    gs.cols = [{"slug": f"s{i}", "name": f"Collection {i}", "author": "x", "mod_count": 3, "size": 1,
+                "thumbnail": "", "downloads": 1, "endorsements": 1} for i in range(30)]
+    gs.cols_total, gs.loading, gs.cols_loading = 30, False, False
+    for view in ("page", "cols", "mods", "page"):
+        gs.set_view(view)
+        for a in (inp.DOWN, inp.DOWN, inp.RIGHT, inp.UP, inp.PGDN, inp.PGUP, inp.UP, inp.UP):
+            gs.handle_action(a)
+        app.run(max_frames=2)
+    gs.set_view("page")
+    gs.search, gs.items, gs.cols = "zzz", [], []
+    app.run(max_frames=2)
+    gs.search = ""
     assert app.errors == 0, f"{app.errors} UI callback error(s)"
     print("selftest OK")
     return 0

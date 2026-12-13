@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass, field
 from urllib.parse import unquote, urlparse
 
-from . import log
+from . import history, log
 from .games import GameProfile
 from .modmanager import InstallCancelled, ModManager
 from .nexus import NexusClient, NexusError, human_size
@@ -212,6 +212,8 @@ class DownloadManager:
         else:
             task.state, task.status, task.error = "error", "Error", str(e)
             log.error("Task failed: %s - %s", task.name, e)
+            history.record(task.game, task.name, task.mod_id, task.file_id, task.version, "Failed",
+                           task.file_name, thumbnail=task.thumbnail)
             self.on_event("error", task)
         task.finished_at = time.time()
 
@@ -318,6 +320,8 @@ class DownloadManager:
                                          replace_keys=task.replace_keys, collection=task.collection)
             task.state, task.status = "done", "Installed"
             task.finished_at = time.time()
+            history.record(task.game, task.name, task.mod_id, task.file_id, task.version, "Installed",
+                           task.file_name, thumbnail=task.thumbnail)
             self.on_event("done", task)
 
     def _choose(self, task: Task, prepared):

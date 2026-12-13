@@ -11,7 +11,7 @@ import threading
 
 import requests
 
-from . import APP_NAME, __version__
+from . import APP_NAME, __version__, log
 
 V1 = "https://api.nexusmods.com/v1"
 V2 = "https://api.nexusmods.com/v2/graphql"
@@ -27,6 +27,20 @@ SORTS = {
 
 MOD_FIELDS = """modId name summary author version adultContent downloads endorsements
 thumbnailUrl thumbnailLargeUrl pictureUrl updatedAt createdAt uploader { name } game { id domainName }"""
+
+
+STOP_WORDS = {"the", "a", "an", "of", "and", "for", "to", "in", "on", "by", "with"}
+
+
+def search_tokens(text: str) -> list[str]:
+    """'Sana - The Healing Sign' -> ['sana', 'the', 'healing', 'sign'] (lowercase words, punctuation dropped)."""
+    return re.findall(r"[a-z0-9]+", (text or "").lower())
+
+
+def mod_matches(mod: dict, tokens: list[str]) -> bool:
+    """Every typed word appears (as a substring) in the mod's name or summary, in any order."""
+    hay = " ".join(search_tokens((mod.get("name") or "") + " " + (mod.get("summary") or "")))
+    return all(t in hay for t in tokens)
 
 
 class NexusError(Exception):
@@ -190,12 +204,14 @@ class NexusClient:
 
     def browse(self, domain: str, sort: str = "downloads", search: str = "",
                show_adult: bool = False, offset: int = 0, count: int = 20,
-               language: str = "") -> tuple[list[dict], int]:
+               language: str = "", extra: dict | None = None) -> tuple[list[dict], int]:
         flt: dict = {"gameDomainName": [{"value": domain}]}
         if language:
             flt["languageName"] = [{"value": language}]
         if search.strip():
             flt["nameStemmed"] = [{"value": search.strip(), "op": "MATCHES"}]
+        if extra:
+            flt.update(extra)
         if not show_adult:
             flt["adultContent"] = [{"value": False}]
         direction = "ASC" if sort == "name" else "DESC"
@@ -204,6 +220,47 @@ class NexusClient:
         data = self._gql(q, {"f": flt, "s": [{sort: {"direction": direction}}], "o": offset, "c": count})
         mods = data.get("mods") or {}
         return [_norm_mod(n) for n in mods.get("nodes") or []], int(mods.get("totalCount") or 0)
+
+    def search_mods(self, domain: str, text: str, sort: str = "downloads", show_adult: bool = False,
+                    offset: int = 0, count: int = 24, language: str = "", scan_pages: int = 8) -> tuple[list[dict], int]:
+        """Find mods by (part of) their name: punctuation and word order do not matter.
+
+        Tries the GraphQL name index (stemmed words), a WILDCARD name filter and the description index; if all of
+        them come back empty or fail, scans several pages of the game's mods locally and keeps the ones whose
+        name or summary contains every typed word."""
+        toks = search_tokens(text)
+        if not toks:
+            return self.browse(domain, sort, "", show_adult, offset, count, language)
+        core = [t for t in toks if t not in STOP_WORDS] or toks
+        attempts: list[tuple[str, dict]] = [("nameStemmed", {"nameStemmed": [{"value": " ".join(toks), "op": "MATCHES"}]})]
+        if core != toks:
+            attempts.append(("core", {"nameStemmed": [{"value": " ".join(core), "op": "MATCHES"}]}))
+        attempts.append(("wildcard", {"name": [{"value": "*" + "*".join(core) + "*", "op": "WILDCARD"}]}))
+        attempts.append(("description", {"description": [{"value": " ".join(core), "op": "MATCHES"}]}))
+        for i, (label, extra) in enumerate(attempts):
+            try:
+                mods, total = self.browse(domain, sort, "", show_adult, offset, count, language, extra=extra)
+            except NexusError as e:
+                log.warning("mod search (%s) failed: %s", label, e)
+                continue
+            if label == "description":                       # the description index is loose: keep real matches
+                mods = [m for m in mods if mod_matches(m, core)]
+                total = len(mods)
+            if mods:
+                return mods, total
+        if offset:                                           # the local scan returns everything at once
+            return [], 0
+        found: list[dict] = []
+        for page in range(scan_pages):
+            try:
+                mods, total = self.browse(domain, sort, "", show_adult, page * 100, 100, language)
+            except NexusError as e:
+                log.warning("local mod scan failed: %s", e)
+                break
+            found += [m for m in mods if mod_matches(m, core)]
+            if not mods or (page + 1) * 100 >= total:
+                break
+        return found[:count * 3], len(found)
 
     def mod(self, domain: str, mod_id: int, game_id: int | None = None, quiet: bool = False) -> dict | None:
         try:

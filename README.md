@@ -30,6 +30,30 @@ built-in controls, any number of external pads, or the touch screen alone.
 - **`nxm://` links** - the "Mod Manager Download" button on Nexus (Desktop Mode) hands the file to the running
   app (this is the way to install with a Free account).
 
+### New in 0.5.5
+
+- **Search by name that works** - `sana`, `sana the healing sign`, `killable guards` all find their mods. Punctuation and
+  word order are ignored; the Nexus GraphQL name index, a wildcard filter and the description index are tried in turn,
+  and if all of them come back empty or fail, several pages of the game's mods are scanned locally (every typed word
+  must appear in the title or summary).
+- **Browse headers are buttons** - **Collections >** and **Mods >** can be focused with the controller and tapped.
+  Collections opens a full-screen multi-row grid (L2/R2 page, sort, search); Mods opens the mod grid without the
+  carousel. `B` or `<` returns. While searching, an empty Collections section is hidden; with no results at all you get
+  one message with **Clear search**.
+- **Search dialog** - Steam keyboard, Paste, Clear and Done react on touch even while the on-screen keyboard is open and
+  the controller gets the buttons back as soon as it closes.
+- **Downloads: View Mod + History** - every queue row, archive and history entry has **View Mod** (also in the `Y`
+  menu). A per-game **History** filter keeps a permanent log (date, mod, version, file ID, status); on first run it is
+  filled from the installed-mod registry and the archives on disk.
+- **Vortex-style conflict rules** - each conflicting pair gets a stored *loads after / loads before* rule; the Load
+  Order is a stable topological sort of all rules, loops are detected (with a Reverse option). Only pairs that share
+  files and have no applied rule appear in *Manage > Health*; resolved ones show a green lightning icon in My Mods
+  (tap it to see or change the rules). **Suggest** follows Vortex: a mod that requires the other one or looks like a
+  patch / fix / compat / addon / override loads after it, otherwise the newer install wins. **Fix all** applies every
+  suggestion, re-sorts and shows a summary.
+- **Steam launch option** - *Options > Copy Steam launch option (WINEDLLOVERRIDES)* for Stellar Blade and other Unreal /
+  UE4SS games copies `WINEDLLOVERRIDES="dwmapi=n,b" %command%` (no `xinput1_3`, so controllers keep working).
+
 ### New in 0.5.4
 
 - **In-app updates** - the app checks GitHub Releases (`releases/latest`) at start; when a newer version exists a

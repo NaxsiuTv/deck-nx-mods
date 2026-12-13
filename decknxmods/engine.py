@@ -3,6 +3,28 @@ from __future__ import annotations
 
 import os
 
+WINE_DLL_OVERRIDE = 'WINEDLLOVERRIDES="dwmapi=n,b" %command%'
+
+
+def uses_ue4ss(root: str | None, max_depth: int = 6) -> bool:
+    """True when the game folder contains UE4SS or its dwmapi.dll proxy (needs the Steam launch option)."""
+    if not root or not os.path.isdir(root):
+        return False
+    base = root.rstrip(os.sep).count(os.sep)
+    for r, dirs, files in os.walk(root):
+        if r.count(os.sep) - base >= max_depth:
+            dirs[:] = []
+        if any(d.lower().startswith("ue4ss") for d in dirs) or "dwmapi.dll" in (f.lower() for f in files) \
+                or any(f.lower().startswith("ue4ss") for f in files):
+            return True
+    return False
+
+
+def wants_dll_override(game, root: str | None) -> bool:
+    """Stellar Blade always; any Unreal Engine game (or one with UE4SS / dwmapi.dll files) as detected."""
+    return (game.id == "stellarblade" or getattr(game, "engine", "") == "unreal" or uses_ue4ss(root))
+
+
 ENGINE_NAMES = {"unreal": "Unreal Engine", "unity": "Unity", "re_engine": "RE Engine"}
 
 

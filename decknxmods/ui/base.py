@@ -87,6 +87,9 @@ class Screen:
         self._down_pos = None
         self._dragging = False
 
+    def on_focus_gain(self) -> None:
+        """The app window got focus back (for example after Steam's on-screen keyboard closed)."""
+
     def fling_update(self, dt: float) -> None:
         """Kinetic scrolling after a finger flick."""
         if abs(self._fling) > 30:
@@ -280,6 +283,27 @@ def confirm(app, title: str, text: str, on_yes, yes: str = "Yes", no: str = "No"
 
 
 # ================================================================ text input (Steam keyboard)
+def write_clipboard(text: str) -> bool:
+    """Copy text to the system clipboard (pygame scrap first, then wl-copy / xclip / xsel)."""
+    try:
+        if not pygame.scrap.get_init():
+            pygame.scrap.init()
+        put = getattr(pygame.scrap, "put_text", None)
+        if put:
+            put(text)
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    for cmd in (["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "-ib"]):
+        if shutil.which(cmd[0]):
+            try:
+                subprocess.run(cmd, input=text.encode("utf-8"), timeout=3, env=config.clean_env(), check=True)
+                return True
+            except Exception:  # noqa: BLE001
+                continue
+    return False
+
+
 def read_clipboard() -> str:
     try:
         if not pygame.scrap.get_init():
@@ -330,6 +354,36 @@ class TextInputDialog(Screen):
         self._auto_open = osk.gaming_mode()
         self._field = pygame.Rect(0, 0, 1, 1)
         self.buttons = [b for b in self.BUTTONS if b != "keyboard" or osk.available()]
+        self._btn_rects: list[tuple[pygame.Rect, str, int]] = []
+        self._eat_up = False
+
+    # Touch while Steam's keyboard is open: the release event can be swallowed by the overlay, so the
+    # buttons act on finger-down (and the text field never blocks them).
+    def pointer_down(self, pos) -> None:
+        for r, name, k in self._btn_rects:
+            if r.collidepoint(pos):
+                self.focus = k
+                self._eat_up = True
+                self._down_pos = None
+                self._activate(name)
+                return
+        self._eat_up = False
+        super().pointer_down(pos)
+
+    def pointer_up(self, pos) -> None:
+        if self._eat_up:
+            self._eat_up = False
+            return
+        super().pointer_up(pos)
+
+    def on_focus_gain(self) -> None:
+        """Steam's keyboard closed: the controller drives the buttons again, text input stays armed."""
+        self.focus = len(self.buttons) - 1
+        self._eat_up = False
+        try:
+            pygame.key.start_text_input()
+        except Exception:  # noqa: BLE001
+            pass
 
     # ------------------------------------------------------------ lifecycle
     def on_enter(self) -> None:
@@ -477,10 +531,12 @@ class TextInputDialog(Screen):
 
         labels = {"keyboard": "Steam keyboard", "paste": "Paste", "clear": "Clear", "done": "Done"}
         n = len(self.buttons)
+        self._btn_rects = []
         gap = 14
         bw = (box.w - 64 - gap * (n - 1)) // n
         for i, name in enumerate(self.buttons):
             r = pygame.Rect(box.x + 32 + i * (bw + gap), field.bottom + 24, bw, 56)
+            self._btn_rects.append((r.inflate(0, 16), name, i))
             self._button(surf, r, labels[name], i == self.focus, primary=(name == "done"))
             self.add_hit(r, (lambda nm=name, k=i: (setattr(self, "focus", k), self._activate(nm))))
         hx = box.right - 28
