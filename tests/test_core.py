@@ -1571,3 +1571,180 @@ def test_footer_hints_fit_in_screen_width():
         pills, total = Screen.footer_layout(hints, 1280)
         assert total + 24 <= 1280 - 24 + 12
         assert sum(p[3] + 12 for p in pills) <= 1280 - 48
+
+
+# ------------------------------------------------------------------ v0.5.8
+def _acf(lib, appid, name, installdir, make_dir=True):
+    (lib / "common").mkdir(parents=True, exist_ok=True)
+    if make_dir:
+        (lib / "common" / installdir).mkdir(exist_ok=True)
+    (lib / f"appmanifest_{appid}.acf").write_text(
+        '"AppState"\n{\n "appid" "%s"\n "name" "%s"\n "installdir" "%s"\n}\n' % (appid, name, installdir),
+        encoding="utf-8")
+
+
+def test_steam_discovery_filters_tooling_and_reads_libraryfolders(env):
+    tmp, config, games, _ = env
+    from decknxmods import discovery
+    internal = tmp / ".local" / "share" / "Steam" / "steamapps"
+    sd = tmp / "sdcard" / "steamapps"
+    _acf(internal, "1245620", "ELDEN RING", "ELDEN RING")
+    _acf(internal, "1493710", "Proton Experimental", "Proton - Experimental")
+    _acf(internal, "1628350", "Steam Linux Runtime 3.0 (sniper)", "SteamLinuxRuntime_sniper")
+    _acf(internal, "228980", "Steamworks Common Redistributables", "Steamworks Shared")
+    _acf(sd, "1091500", "Cyberpunk 2077", "Cyberpunk 2077")
+    _acf(sd, "999", "Ghost Game", "Ghost", make_dir=False)                 # manifest without a folder
+    (internal / "libraryfolders.vdf").write_text(
+        '"libraryfolders"\n{\n "0"\n {\n  "path" "%s"\n }\n "1"\n {\n  "path" "%s"\n }\n}\n'
+        % (str(tmp / ".local" / "share" / "Steam").replace("\\", "\\\\"), str(tmp / "sdcard").replace("\\", "\\\\")),
+        encoding="utf-8")
+    found = discovery.scan_steam()
+    assert [g["name"] for g in found] == ["Cyberpunk 2077", "ELDEN RING"]
+    assert all(g["appid"] not in discovery.SKIP_APPIDS for g in found)
+    assert discovery.is_tooling("Proton 9.0-4") and discovery.is_tooling("Steam Linux Runtime 1.0 (scout)")
+
+
+def test_load_games_adds_discovered_games_with_and_without_layout(env):
+    tmp, config, games, _ = env
+    lib = tmp / "SD" / "steamapps"
+    _acf(lib, "31337", "Zorblax Quest", "Zorblax Quest")
+    _acf(lib, "31338", "Pal Quest", "PalQuest")
+    (lib / "common" / "PalQuest" / "Pal" / "Content" / "Paks").mkdir(parents=True)
+    ids = {g.id: g for g in games.load_games([str(lib)])}
+    er, pal = ids["zorblax-quest"], ids["pal-quest"]
+    assert er.discovered and not er.managed and er.nexus_url == ""        # no layout, not in the Nexus cache
+    assert pal.managed and pal.mod_path == "Pal/Content/Paks/~mods" and pal.engine == "unreal"
+    assert not any(g.discovered for g in games.load_games([str(lib)], discover=False))
+    d = pal.to_dict()
+    assert "discovered" not in d
+
+
+def test_identify_folder_from_appid_exe_and_name(env, tmp_path):
+    tmp, config, games, _ = env
+    from decknxmods import discovery
+    g1 = tmp_path / "SomeGame"
+    g1.mkdir()
+    (g1 / "steam_appid.txt").write_text("12345\n")
+    (g1 / "CoolGame.exe").write_bytes(b"x" * 100)
+    (g1 / "unins000.exe").write_bytes(b"x" * 900)                         # installers never win
+    info = discovery.identify_folder(str(g1), steam_games=[])
+    assert info["steam_appid"] == "12345" and info["name"] == "Cool Game"
+    g2 = tmp_path / "the_last_stand"
+    g2.mkdir()
+    assert discovery.identify_folder(str(g2), steam_games=[])["name"] == "The Last Stand"
+    ue = tmp_path / "ue"
+    (ue / "ABC" / "Content" / "Paks").mkdir(parents=True)
+    assert discovery.identify_folder(str(ue), steam_games=[])["layout"]["engine"] == "unreal"
+    p = games.profile_from_folder(str(ue), nexus_games=[])
+    assert p.managed and p.game_path == str(ue) and p.mod_path == "ABC/Content/Paks/~mods"
+    steam = [{"appid": "7", "name": "Real Name", "path": str(g2), "installdir": "x", "library": ""}]
+    assert discovery.identify_folder(str(g2), steam_games=steam)["name"] == "Real Name"
+
+
+def test_nexus_games_cache_and_resolution(env, monkeypatch):
+    tmp, config, games, _ = env
+    import time
+    from decknxmods import discovery
+    nexus = [{"id": 952, "name": "The Witcher 3", "domain_name": "witcher3"},
+             {"id": 4333, "name": "Cyberpunk 2077", "domain_name": "cyberpunk2077"},
+             {"id": 1, "name": "Skyrim Special Edition", "domain_name": "skyrimspecialedition"}]
+    assert discovery.resolve_nexus("The Witcher 3: Wild Hunt", nexus)["domain_name"] == "witcher3"
+    assert discovery.resolve_nexus("CYBERPUNK 2077", nexus)["domain_name"] == "cyberpunk2077"
+    assert discovery.resolve_nexus("Skyrim", nexus, hint_domain="skyrimspecialedition")["id"] == 1
+    assert discovery.resolve_nexus("Totally Unknown Game", nexus) is None
+    assert discovery.nexus_url("witcher3") == "https://www.nexusmods.com/witcher3" and discovery.nexus_url("") == ""
+
+    calls = []
+
+    class FakeClient:
+        def _v1(self, path):
+            calls.append(path)
+            return nexus
+
+    assert discovery.nexus_cache_stale()
+    discovery.refresh_nexus_games(FakeClient())
+    assert calls == ["/games.json"] and os.path.basename(discovery.nexus_cache_file()) == "nexus_games_cache.json"
+    discovery.refresh_nexus_games(FakeClient())                       # fresh cache: no second request
+    assert len(calls) == 1 and not discovery.nexus_cache_stale()
+    raw = config.read_json(discovery.nexus_cache_file(), {})
+    raw["fetched"] = time.time() - 8 * 24 * 3600                      # older than the 7-day TTL
+    config.atomic_write_json(discovery.nexus_cache_file(), raw)
+    assert discovery.nexus_cache_stale()
+    discovery.refresh_nexus_games(FakeClient())
+    assert len(calls) == 2
+
+    lib = tmp / "SD" / "steamapps"
+    _acf(lib, "292030", "The Witcher 3: Wild Hunt - Extra", "W3x")       # unknown profile id -> resolved by name
+    found = next(g for g in games.load_games([str(lib)]) if g.steam_appid == "292030")
+    assert found.nexus_url.endswith("/witcher3") or found.nexus_domain == "witcher3"
+
+
+def test_supersampled_white_glyphs_and_centred_footer_text():
+    pygame = pytest.importorskip("pygame")
+    pygame.font.init()
+    from decknxmods.ui import gfx
+    assert set(gfx.BTN_COLORS.values()) == {(255, 255, 255)}
+    for label in ("A", "B", "X", "Y", "LB", "RB", "MENU", "VIEW"):
+        img = gfx.glyph_surface(label, 30)
+        assert img.get_flags() & pygame.SRCALPHA
+        w, h = img.get_size()
+        if label in gfx.BTN_COLORS:
+            assert (w, h) == (gfx.S(30), gfx.S(30))
+        alphas = {img.get_at((x, y)).a for x in range(w) for y in range(h)}
+        assert 0 in alphas and 255 in alphas and len(alphas) > 4         # smooth anti-aliased edge
+        assert img.get_at((0, 0)).a == 0                                  # corner transparent
+        pix = [img.get_at((x, y)) for x in range(w) for y in range(h)]
+        assert any(p.a == 255 and p[:3] == (255, 255, 255) for p in pix)  # pure white face
+        assert any(p.a > 200 and p.r < 60 and p.b < 90 for p in pix)       # dark cut-out letter
+    assert gfx.glyph_surface("A", 30) is gfx.glyph_surface("A", 30)       # cached
+    surf = pygame.Surface((300, 100))
+    surf.fill((0, 0, 0))
+    gfx.text_ink(surf, "Hmx", (40, 50), 19, (255, 255, 255), bold=True, anchor="midleft")
+    bb = pygame.mask.from_threshold(surf, (255, 255, 255), (40, 40, 40, 255)).get_bounding_rects()
+    top = min(r.top for r in bb)
+    bottom = max(r.bottom for r in bb)
+    assert abs((top + bottom) / 2 - 50) <= 1.5
+    assert min(r.left for r in bb) in (39, 40, 41)
+
+
+def test_footer_pill_text_is_centred_in_compact_mode():
+    pygame = pytest.importorskip("pygame")
+    pygame.font.init()
+    from decknxmods.ui import gfx
+    from decknxmods.ui.base import Screen
+    hints = [("A", "Resolve / Fix"), ("X", "Enable / disable all"), ("Y", "View Mod / more"), ("MENU", "Options")]
+    pills, total = Screen.footer_layout(hints, 720)
+    assert total <= 720 - 48 and all(len(p) == 7 for p in pills)
+    for btn, label, gw, pw, fs, pad, gap in pills:                     # equal padding left and right of the content
+        assert pw == pad + gw + gap + gfx.ink_size(label, fs, True)[0] + pad
+
+
+def test_locate_folder_profile_and_info_screen(env, tmp_path, monkeypatch):
+    tmp, config, games, _ = env
+    pygame = pytest.importorskip("pygame")
+    from types import SimpleNamespace
+    from decknxmods.ui import extra, input as inp
+    importlib.reload(importlib.import_module("decknxmods.ui.screens"))
+    from decknxmods.ui import screens
+    folder = tmp_path / "Weird Game"
+    folder.mkdir()
+    (folder / "steam_appid.txt").write_text("5555")
+    app = SimpleNamespace(games=[], settings=SimpleNamespace(extra_library_paths=[]))
+    g = screens._profile_for(app, str(folder), None)
+    assert g.steam_appid == "5555" and not g.managed and g.game_path == str(folder)
+    opened = []
+    info_app = SimpleNamespace(settings=SimpleNamespace(extra_library_paths=[]), call_soon=lambda f: f(),
+                               open_url=opened.append, open_path=opened.append, pop=lambda s: None,
+                               inputs=SimpleNamespace(text_mode=False))
+    monkeypatch.setattr(screens, "run_async", lambda app, fn, ok, err=None: ok(fn()))
+    g.nexus_domain = "weirdgame"
+    scr = screens.GameInfoScreen(info_app, g)
+    assert scr.path == str(folder)
+    scr.handle_action(inp.A)
+    scr.handle_action(inp.DOWN)
+    scr.handle_action(inp.A)
+    assert opened == ["https://www.nexusmods.com/weirdgame", str(folder)]
+    picker = extra.FilePicker(info_app, str(tmp_path), lambda p: opened.append(p), "Locate Game Folder", pick_dir=True)
+    assert all(r["dir"] for r in picker.rows) and picker.title == "Locate Game Folder"
+    picker.handle_action(inp.Y)
+    assert opened[-1] == str(tmp_path)

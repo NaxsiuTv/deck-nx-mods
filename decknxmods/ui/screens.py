@@ -10,7 +10,7 @@ import pygame
 
 from .. import APP_NAME, __version__, backup, config, log, nxm_register, steam
 from ..downloads import Task
-from ..games import INSTALL_MODES, LOAD_ORDER_MODES, GameProfile, delete_user_game, save_user_game, slugify
+from ..games import GameProfile, _user_entries, delete_user_game, save_user_game
 from ..nexus import fmt_date, gallery_urls, human_count, human_size, strip_markup, vtag
 from . import gfx
 from . import input as inp
@@ -166,7 +166,7 @@ class HomeScreen(Screen):
         return len(self.app.games) + 1  # + "add game" tile
 
     def hints(self):
-        return [("A", "Open"), ("Y", "Settings"), ("X", "Edit game"), ("VIEW", "Downloads"), ("B", "Exit")]
+        return [("A", "Open"), ("Y", "Settings"), ("X", "Game options"), ("VIEW", "Downloads"), ("B", "Exit")]
 
     def open_settings(self) -> None:
         self.app.push(SettingsScreen(self.app))
@@ -181,7 +181,9 @@ class HomeScreen(Screen):
             self.open(self.grid.sel)
         elif a == inp.X:
             if self.grid.sel < len(self.app.games):
-                self.app.push(GameFormScreen(self.app, self.app.games[self.grid.sel]))
+                self.game_menu(self.app.games[self.grid.sel])
+            else:
+                self.add_game()
         elif a == inp.Y:
             self.open_settings()
         elif a == inp.SELECT:
@@ -201,34 +203,38 @@ class HomeScreen(Screen):
                     no="Stay")
 
     def add_game(self) -> None:
-        """Pick a game from the built-in catalog (no typing) or create a custom profile."""
-        from ..games import catalog_games
-        shown = {g.id for g in self.app.games}
-        todo = [g for g in catalog_games() if g.id not in shown]
+        """Games in your Steam libraries appear by themselves; this is for anything else."""
+        locate_game_folder(self.app)
 
-        def pick_catalog():
-            def add(g):
-                g.catalog = False
-                save_user_game(g)
+    def game_menu(self, g: GameProfile) -> None:
+        def remove():
+            def go():
+                delete_user_game(g.id)
                 self.app.reload_games()
-                self.app.toast(f"Added {g.name}", "ok")
-            items = [(g.name, (lambda g=g: add(g))) for g in sorted(todo, key=lambda g: g.name.lower())]
-            self.app.push(MenuDialog(self.app, "Game catalog", items, width=720,
-                                     message="Games you have installed in Steam appear automatically. "
-                                             "Pick one here to add it anyway."))
+                self.app.toast(f"Removed {g.name}", "ok")
+            confirm(self.app, "Remove this game?", "Only the entry is removed (installed mods stay in the game).",
+                    go, yes="Remove")
 
-        items = []
-        if todo:
-            items.append((f"Pick from the game catalog ({len(todo)})", pick_catalog))
-        items.append(("Custom game (enter the details)", lambda: self.app.push(GameFormScreen(self.app, None))))
-        self.app.push(MenuDialog(self.app, "Add a game", items, width=640))
+        items = [("Locate Game Folder...", lambda: locate_game_folder(self.app, g))]
+        if g.nexus_url:
+            items.append(("Open Nexus Mods page", lambda: self.app.open_url(g.nexus_url)))
+        path = g.install_dir(self.app.settings.extra_library_paths)
+        if path:
+            items.append(("Open Game Folder", lambda: self.app.open_path(path)))
+        if any(u.get("id") == g.id for u in _user_entries()):
+            items.append(("Remove from the list" if not g.builtin else "Restore default profile", remove))
+        self.app.push(MenuDialog(self.app, g.name, items, width=640))
 
     def open(self, i: int) -> None:
         if i >= len(self.app.games):
             self.add_game()
             return
+        g = self.app.games[i]
+        if not g.managed:
+            self.app.push(GameInfoScreen(self.app, g))
+            return
         from .gamescreen import GameScreen
-        self.app.push(GameScreen(self.app, self.app.games[i]))
+        self.app.push(GameScreen(self.app, g))
 
     def on_drag(self, dx, dy) -> None:
         self.grid.drag(dy, self.count)
@@ -290,7 +296,7 @@ class HomeScreen(Screen):
         gfx.line(surf, gfx.ACCENT, (r.centerx - 24, r.centery - 20), (r.centerx + 24, r.centery - 20), 5)
         gfx.line(surf, gfx.ACCENT, (r.centerx, r.centery - 44), (r.centerx, r.centery + 4), 5)
         gfx.text(surf, "Add a game", (r.centerx, r.centery + 40), 22, gfx.TEXT, bold=True, anchor="center")
-        gfx.text(surf, "or edit games.json", (r.centerx, r.centery + 68), 16, gfx.DIM, anchor="center")
+        gfx.text(surf, "Locate Game Folder", (r.centerx, r.centery + 68), 16, gfx.DIM, anchor="center")
 
     def _draw_game(self, surf, r, g: GameProfile, focused) -> None:
         gfx.card(surf, r, focused, 14)
@@ -311,13 +317,14 @@ class HomeScreen(Screen):
         if g.id not in self.detected:
             status, col = "Looking for the game...", gfx.DIM
         elif self.detected.get(g.id):
-            status, col = "Installed", gfx.OK
+            status, col = ("Installed", gfx.OK) if g.managed else ("Installed - info only", gfx.DIM)
         else:
             status, col = "Not found in Steam", gfx.WARN
         gfx.circle(surf, col, (r.x + 22, y + 42), 5)
         gfx.text(surf, status, (r.x + 34, y + 32), 16, col)
         gfx.text(surf, f"{n} mod{'s' if n != 1 else ''}", (r.right - 16, y + 32), 16, gfx.DIM, anchor="topright")
-        gfx.text(surf, f"nexusmods.com/{g.nexus_domain}", (r.x + 16, y + 56), 15, gfx.FAINT, max_w=r.w - 32)
+        gfx.text(surf, f"nexusmods.com/{g.nexus_domain}" if g.nexus_domain else "Not listed on Nexus Mods",
+                 (r.x + 16, y + 56), 15, gfx.FAINT, max_w=r.w - 32)
 
 
 # ====================================================================== mod detail
@@ -1409,178 +1416,108 @@ class SettingsScreen(Screen):
         o = self.options()[k]
         if o["kind"] == "toggle":
             self.activate(o)
-# ======================================================================= game form
-FORM_FIELDS = [
-    ("name", "Game name", "e.g. Cyberpunk 2077"),
-    ("steam_appid", "Steam AppID", "e.g. 1091500 (from the Steam store URL)"),
-    ("nexus_domain", "Nexus domain", "e.g. cyberpunk2077 (from nexusmods.com/...)"),
-    ("mod_path", "Mods folder (relative to the game)", "e.g. archive/pc/mod"),
-    ("install_mode", "Install mode", ""),
-    ("load_order", "Load order", ""),
-    ("game_root_markers", "Top-level game folders", "e.g. bin, r6, archive (comma separated)"),
-    ("game_path", "Game path (manual)", "empty = detect automatically"),
-]
-INSTALL_MODE_LABELS = {"subfolder": "One folder per mod (UE / .pak)", "root": "Keep archive layout (e.g. Witcher 3)"}
-LOAD_ORDER_LABELS = {"": "None", "pak_prefix": ".pak files (numeric prefix)",
-                     "witcher3": "Witcher 3 priorities (mods.settings)"}
 
 
-class GameFormScreen(Screen):
-    ROW_H, GAP = 56, 8
+# ======================================================================= locate / info
+def locate_game_folder(app, game: GameProfile | None = None, on_done=None) -> None:
+    """The one way to add a game by hand: pick its folder; name, layout and Nexus page are worked out from it.
 
-    def __init__(self, app, game: GameProfile | None):
+    With `game` given, only that game's folder is re-pointed.
+    """
+    from .extra import FilePicker
+    libs = app.library_paths()
+    start = os.path.join(libs[0], "common") if libs and os.path.isdir(os.path.join(libs[0], "common")) \
+        else os.path.expanduser("~")
+
+    def picked(path: str) -> None:
+        run_async(app, lambda: _profile_for(app, path, game), done)
+
+    def done(g: GameProfile) -> None:
+        save_user_game(g)
+        app.reload_games()
+        how = "with mod management" if g.managed else "(info only - no mod layout known)"
+        app.toast(f"Added {g.name} {how}" if game is None else f"Folder set for {g.name}", "ok", 4)
+        if on_done:
+            on_done(g)
+
+    app.push(FilePicker(app, start, picked, "Locate Game Folder", pick_dir=True))
+
+
+def _profile_for(app, path: str, game: GameProfile | None) -> GameProfile:
+    from ..games import profile_from_folder
+    found = profile_from_folder(path, extra_paths=app.settings.extra_library_paths)
+    if game is None:
+        known = next((g for g in app.games if (found.steam_appid and g.steam_appid == found.steam_appid)
+                      or g.id == found.id), None)
+        if known is None:
+            return found
+        game = known
+    out = GameProfile.from_dict(game.to_dict(), builtin=game.builtin)       # keep the profile, re-point the folder
+    out.game_path = found.game_path
+    if not out.managed and found.managed:
+        for k in ("mod_path", "install_mode", "load_order", "game_root_markers", "strip_prefixes"):
+            setattr(out, k, getattr(found, k))
+    out.nexus_domain = out.nexus_domain or found.nexus_domain
+    return out
+
+
+class GameInfoScreen(Screen):
+    """Clean info view for a detected game without a mod profile: paths, Nexus page and shortcuts."""
+
+    def __init__(self, app, game: GameProfile):
         super().__init__(app)
-        self.original = game
-        self.data = game.to_dict() if game else {
-            "id": "", "name": "", "steam_appid": "", "nexus_domain": "", "mod_path": "mods",
-            "install_mode": "subfolder", "load_order": "", "game_root_markers": [], "strip_prefixes": [],
-            "wrap_markers": [], "steam_dir_names": [], "game_path": ""}
+        self.game = game
         self.sel = 0
-        self.scroll = 0.0
-        self.detected = None
-        self._detect()
-
-    def _detect(self):
-        g = GameProfile.from_dict({**self.data, "id": self.data.get("id") or "tmp"})
-        run_async(self.app, lambda: g.game_dir(self.app.settings.extra_library_paths),
-                  lambda p: setattr(self, "detected", p or ""))
+        self.path = None
+        run_async(app, lambda: game.install_dir(app.settings.extra_library_paths),
+                  lambda p: setattr(self, "path", p or ""))
 
     def buttons(self):
-        b = [("Save", self.save)]
-        if self.original:
-            b.append(("Restore defaults" if self.original.builtin else "Delete game", self.delete))
-        b.append(("Cancel", self.close))
-        return b
-
-    def count(self):
-        return len(FORM_FIELDS) + len(self.buttons())
+        g = self.game
+        return [("Open Nexus Mods page" if g.nexus_url else "Not listed on Nexus Mods",
+                 (lambda: self.app.open_url(g.nexus_url)) if g.nexus_url else None),
+                ("Open Game Folder", self.open_folder if self.path else None),
+                ("Locate Game Folder...", lambda: locate_game_folder(self.app, g, lambda _g: self.app.pop_to_home()))]
 
     def hints(self):
-        return [("A", "Edit"), ("MENU", "Save"), ("B", "Cancel")]
+        return [("A", "Select"), ("B", "Back")]
 
-    def handle_action(self, a):
+    def open_folder(self) -> None:
+        self.app.open_path(self.path)
+
+    def handle_action(self, a: str) -> None:
+        n = len(self.buttons())
         if a == inp.UP:
-            self.sel = (self.sel - 1) % self.count()
+            self.sel = (self.sel - 1) % n
         elif a == inp.DOWN:
-            self.sel = (self.sel + 1) % self.count()
+            self.sel = (self.sel + 1) % n
         elif a == inp.A:
-            self.activate(self.sel)
-        elif a == inp.START:
-            self.save()
+            fn = self.buttons()[self.sel][1]
+            if fn:
+                fn()
         elif a == inp.B:
             self.close()
 
-    def on_drag(self, dx, dy):
-        self.scroll -= dy
-
-    def _value(self, key):
-        v = self.data.get(key, "")
-        return ", ".join(v) if isinstance(v, list) else str(v or "")
-
-    def activate(self, i):
-        if i >= len(FORM_FIELDS):
-            self.buttons()[i - len(FORM_FIELDS)][1]()
-            return
-        key, label, ph = FORM_FIELDS[i]
-        if key == "install_mode":
-            modes = list(INSTALL_MODES)
-            self.data[key] = modes[(modes.index(self.data.get(key, "subfolder")) + 1) % len(modes)]
-            return
-        if key == "load_order":
-            modes = list(LOAD_ORDER_MODES)
-            self.data[key] = modes[(modes.index(self.data.get(key, "")) + 1) % len(modes)]
-            return
-
-        def done(v):
-            v = v.strip()
-            if key == "game_root_markers":
-                self.data[key] = [p.strip() for p in v.split(",") if p.strip()]
-            elif key == "steam_appid":
-                self.data[key] = "".join(ch for ch in v if ch.isdigit())
-            elif key == "nexus_domain":
-                self.data[key] = v.lower().replace("https://", "").replace("www.nexusmods.com/", "").strip("/")
-            else:
-                self.data[key] = v
-            if key in ("steam_appid", "game_path", "name"):
-                self.detected = None
-                self._detect()
-
-        self.app.push(KeyboardDialog(self.app, label, self._value(key), done, placeholder=ph, max_len=200))
-
-    def save(self):
-        d = self.data
-        if not d.get("name"):
-            message(self.app, "Missing name", "Type the game name - everything else has a sensible default.")
-            return
-        d["nexus_domain"] = (d.get("nexus_domain") or "").strip() or slugify(d["name"]).replace("-", "")
-        d["mod_path"] = (d.get("mod_path") or "").strip() or "mods"
-        if not d.get("id"):
-            d["id"] = slugify(d["nexus_domain"] or d["name"])
-            if any(g.id == d["id"] for g in self.app.games):
-                d["id"] = slugify(d["name"]) + "-" + d["id"]
-        save_user_game(GameProfile.from_dict(d))
-        self.app.reload_games()
-        self.app.toast(f"Profile saved: {d['name']}", "ok")
-        self.close()
-
-    def delete(self):
-        g = self.original
-
-        def go():
-            delete_user_game(g.id)
-            self.app.reload_games()
-            self.app.toast("Default profile restored" if g.builtin else f"Removed {g.name}", "ok")
-            self.app.pop_to_home()
-
-        if g.builtin:
-            confirm(self.app, "Restore defaults?", "Your changes to this profile will be discarded.", go)
-        else:
-            confirm(self.app, "Delete this game?", "The profile is removed (installed mods stay in the game).",
-                    go, yes="Delete")
-
-    def draw(self, surf):
+    def draw(self, surf) -> None:
         surf.fill(gfx.BG)
-        self.draw_header(surf, "Edit game" if self.original else "Add a game",
-                         "Saved to ~/.config/DeckNxMods/games.json")
-        area = pygame.Rect(80, CONTENT_TOP + 16, W - 80 - 80, CONTENT_BOTTOM - CONTENT_TOP - 26)
-        pitch = self.ROW_H + self.GAP
-        n_fields = len(FORM_FIELDS)
-        total = n_fields * pitch + 46 + len(self.buttons()) * pitch
-        if getattr(self, "_seen", None) != self.sel:
-            self._seen = self.sel
-            y0 = self.sel * pitch + (46 if self.sel >= n_fields else 0)
-            if y0 < self.scroll:
-                self.scroll = y0
-            elif y0 + self.ROW_H > self.scroll + area.h:
-                self.scroll = y0 + self.ROW_H - area.h
-        self.scroll = max(0.0, min(self.scroll, max(0, total - area.h)))
-        clip = gfx.get_clip(surf)
-        gfx.set_clip(surf, area.inflate(10, 10))
-        y = area.y - int(self.scroll)
-        for i, (key, label, ph) in enumerate(FORM_FIELDS):
-            r = pygame.Rect(area.x, y, area.w, self.ROW_H)
-            focused = i == self.sel
-            gfx.card(surf, r, focused, 12)
-            gfx.text(surf, label, (r.x + 20, r.centery), 19, bold=True, anchor="midleft", max_w=r.w // 2 - 30)
-            val = self._value(key)
-            if key == "load_order":
-                val = LOAD_ORDER_LABELS.get(val, val)
-            if key == "install_mode":
-                val = INSTALL_MODE_LABELS.get(val, val)
-            gfx.text(surf, val or ph, (r.right - 20, r.centery), 17, gfx.TEXT if val else gfx.FAINT,
-                     anchor="midright", max_w=r.w // 2 - 10)
-            self.add_hit(r.clip(area), (lambda k=i: (setattr(self, "sel", k), self.activate(k))))
-            y += pitch
-        det = self.detected
-        msg = ("Looking for the game..." if det is None else f"Found: {det}" if det else
-               "Game not found in your Steam libraries (check the AppID or set the path).")
-        gfx.text(surf, msg, (area.x + 6, y + 4), 16, gfx.OK if det else gfx.DIM, max_w=area.w)
-        y += 46
-        for j, (label, _fn) in enumerate(self.buttons()):
-            i = n_fields + j
-            r = pygame.Rect(area.x, y, 300, self.ROW_H - 4)
-            gfx.button(surf, r, label, self.t, primary=(j == 0), focused=(i == self.sel), size=20)
-            self.add_hit(r.clip(area), (lambda k=i: (setattr(self, "sel", k), self.activate(k))))
-            y += pitch
-        gfx.set_clip(surf, clip)
-        gfx.scrollbar(surf, area, self.scroll, total, area.h, gap=12)
+        g = self.game
+        self.draw_header(surf, g.name, "No mod profile for this game yet", back_label="<")
+        x, y = 80, CONTENT_TOP + 40
+        status = "Looking for the game folder..." if self.path is None else (self.path or "Game folder not found")
+        gfx.text(surf, "Game folder", (x, y), 16, gfx.DIM)
+        gfx.text(surf, status, (x, y + 24), 20, gfx.TEXT if self.path else gfx.WARN, max_w=W - 2 * x)
+        gfx.text(surf, "Nexus Mods", (x, y + 76), 16, gfx.DIM)
+        gfx.text(surf, g.nexus_url or "Not listed on Nexus Mods", (x, y + 100), 20,
+                 gfx.TEXT if g.nexus_url else gfx.WARN, max_w=W - 2 * x)
+        for i, ln in enumerate(gfx.wrap("DeckNxMods can only manage mods for games with a known mod layout "
+                                        "(Unreal paks, REDengine, BepInEx and the built-in profiles). "
+                                        "This game is listed so you can reach its Nexus page and folder.",
+                                        17, W - 2 * x, max_lines=3)):
+            gfx.text(surf, ln, (x, y + 150 + i * 24), 17, gfx.FAINT)
+        by = y + 250
+        for i, (label, fn) in enumerate(self.buttons()):
+            r = pygame.Rect(x, by + i * 66, 420, 54)
+            gfx.button(surf, r, label, self.t, primary=(i == 0 and fn is not None), focused=(i == self.sel),
+                       size=20, enabled=fn is not None)
+            if fn:
+                self.add_hit(r, (lambda f=fn, k=i: (setattr(self, "sel", k), f())))

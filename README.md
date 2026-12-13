@@ -30,6 +30,19 @@ built-in controls, any number of external pads, or the touch screen alone.
 - **`nxm://` links** - the "Mod Manager Download" button on Nexus (Desktop Mode) hands the file to the running
   app (this is the way to install with a Free account).
 
+### New in 0.5.8
+
+- **Automatic game discovery** - every installed Steam game (internal storage and microSD, read from
+  `libraryfolders.vdf` and the `appmanifest_*.acf` files; Proton, Steam Linux Runtime and Steamworks
+  redistributables are skipped) appears on the home screen by itself.
+- **Locate Game Folder** - replaces the 8-field custom game form and the catalog picker. Choose a folder and the name,
+  Steam AppID and mod layout (Unreal `Content/Paks`, BepInEx, RE Engine, built-in profiles) are worked out for you.
+- **Nexus Mods page** - `/v1/games.json` is cached for 7 days (`nexus_games_cache.json`) and every game is matched
+  to its Nexus page. Games without a known mod layout get an info view with the Nexus link and an
+  "Open Game Folder" shortcut.
+- **SteamOS-style glyphs** - white, supersampled controller glyphs with dark cut-out letters, and footer pill text
+  centred on its visible pixels.
+
 ### New in 0.5.7
 
 - **Self-update fix** - the updater now finds the app folder inside the two-level release archive

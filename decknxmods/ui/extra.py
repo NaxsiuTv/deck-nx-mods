@@ -734,10 +734,11 @@ class FilePicker(Screen):
     """Touch / controller friendly file browser that returns one archive path to `on_pick`."""
     ROW = 64
 
-    def __init__(self, app, start: str, on_pick, title: str = "Install from file"):
+    def __init__(self, app, start: str, on_pick, title: str = "Install from file", pick_dir: bool = False):
         super().__init__(app)
         self.title = title
         self.on_pick = on_pick
+        self.pick_dir = pick_dir                    # folder chooser: only folders are listed, Y picks the open one
         self.archives_only = True
         self.sel = 0
         self.scroll = 0.0
@@ -749,6 +750,8 @@ class FilePicker(Screen):
     def go(self, path: str) -> None:
         self.path = os.path.abspath(path)
         self.rows, self.error = list_folder(self.path, self.archives_only)
+        if self.pick_dir:
+            self.rows = [r for r in self.rows if r["dir"]]
         self.sel, self.scroll = 0, 0.0
 
     def up(self) -> None:
@@ -762,7 +765,13 @@ class FilePicker(Screen):
         self.archives_only = not self.archives_only
         self.go(self.path)
 
+    def choose_here(self) -> None:
+        self.close()
+        self.on_pick(self.path)
+
     def hints(self):
+        if self.pick_dir:
+            return [("A", "Open folder"), ("X", "Up one folder"), ("Y", "Use this folder")]
         return [("A", "Open / choose"), ("X", "Up one folder"), ("Y", "All files" if self.archives_only
                                                                 else "Archives only")]
 
@@ -793,14 +802,18 @@ class FilePicker(Screen):
         elif a in (inp.X, inp.LEFT):
             self.up()
         elif a == inp.Y:
-            self.toggle_filter()
+            if self.pick_dir:
+                self.choose_here()
+            else:
+                self.toggle_filter()
 
     def on_drag(self, dx, dy) -> None:
         self.scroll -= dy
 
     def draw(self, surf) -> None:
         surf.fill(gfx.BG)
-        self.draw_header(surf, self.title, "Choose a .zip, .7z or .rar archive")
+        self.draw_header(surf, self.title, "Open the game's folder, then choose it" if self.pick_dir
+                         else "Choose a .zip, .7z or .rar archive")
         bar_y = TOP + 12
         x = 32
         for label, fn in (("Up", self.up), ("Downloads", lambda: self.go(os.path.expanduser("~/Downloads"))),
@@ -810,10 +823,17 @@ class FilePicker(Screen):
             gfx.button(surf, r, label, self.t, size=17)
             self.add_hit(r, fn)
             x = r.right + 10
-        gfx.text(surf, self.path, (x + 8, bar_y + 22), 16, gfx.DIM, anchor="midleft", max_w=W - x - 40)
+        right = W - 40
+        if self.pick_dir:
+            cw = gfx.text_size("Use this folder", 17, True)[0] + 40
+            cb = pygame.Rect(W - 32 - cw, bar_y, cw, 44)
+            gfx.button(surf, cb, "Use this folder", self.t, primary=True, size=17)
+            self.add_hit(cb, self.choose_here)
+            right = cb.x - 12
+        gfx.text(surf, self.path, (x + 8, bar_y + 22), 16, gfx.DIM, anchor="midleft", max_w=right - x - 8)
         area = pygame.Rect(32, bar_y + 58, W - 78, BOTTOM - bar_y - 70)
         if not self.rows:
-            msg = self.error or ("No archives here - open another folder (X goes up)." if self.archives_only
+            msg = self.error or ("No folders here - use this folder, or go up (X)." if self.pick_dir else "No archives here - open another folder (X goes up)." if self.archives_only
                                  else "This folder is empty.")
             gfx.text(surf, msg, (area.centerx, area.centery), 20, gfx.ERR if self.error else gfx.DIM,
                      anchor="center", max_w=area.w - 80)

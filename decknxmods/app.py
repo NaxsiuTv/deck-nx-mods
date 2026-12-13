@@ -77,6 +77,7 @@ class App:
         self.push(HomeScreen(self))
         self._startup_scan()
         self._startup_validate()
+        self._refresh_nexus_games()
         if not headless:
             self.check_update(silent=True)
 
@@ -173,6 +174,16 @@ class App:
                 self.toast("Found existing mods: " + ", ".join(f"{n} ({c})" for n, c in found.items()), "info", 6)
 
         run_async(self, work, done, lambda e: log.warning("startup scan failed: %s", e))
+
+    def _refresh_nexus_games(self) -> None:
+        """Keep the cached Nexus game list (/v1/games.json, 7 days) fresh so games resolve to their Nexus page."""
+        from . import discovery
+        if not self.settings.api_key or not discovery.nexus_cache_stale():
+            return
+        from .ui.screens import run_async
+        run_async(self, lambda: discovery.refresh_nexus_games(self.client),
+                  lambda games: self.reload_games(),
+                  lambda e: log.warning("Nexus game list refresh failed: %s", e))
 
     def _startup_validate(self) -> None:
         """A key saved by install.sh has no account info yet - fetch it in the background."""
@@ -300,6 +311,14 @@ class App:
         if not self.inputs.has_pad:
             return "No controller - use touch or keyboard"
         return ""
+
+    def open_path(self, path: str) -> None:
+        """Open a folder in the desktop file manager."""
+        try:
+            subprocess.Popen(["xdg-open", path], env=config.clean_env(),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            self.toast(path, "warn", 8)
 
     def open_url(self, url: str) -> None:
         # Inside Steam (Gaming Mode) open it in the Steam overlay browser.
@@ -532,8 +551,8 @@ def _selftest() -> int:
         lambda: CollectionScreen(app, g, "cdj7fh", "residentevil42023", col_sample),
         lambda: screens.SettingsScreen(app),
         lambda: extra.ReportScreen(app),
-        lambda: screens.GameFormScreen(app, g),
-        lambda: screens.GameFormScreen(app, None),
+        lambda: screens.GameInfoScreen(app, g),
+        lambda: extra.FilePicker(app, os.path.expanduser("~"), lambda p: None, "Locate Game Folder", pick_dir=True),
         lambda: screens.DownloadsScreen(app),
         lambda: gamescreen.GameScreen(app, g),
         lambda: extra.FilePicker(app, os.path.expanduser("~"), lambda p: None),

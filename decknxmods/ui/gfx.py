@@ -39,7 +39,10 @@ FAINT = (96, 102, 114)
 OK = (84, 190, 110)
 WARN = (240, 173, 78)
 ERR = (226, 84, 76)
-BTN_COLORS = {"A": (98, 190, 96), "B": (226, 84, 76), "X": (84, 152, 240), "Y": (240, 196, 25)}
+GLYPH_FILL = (255, 255, 255)      # SteamOS Gaming Mode glyphs: pure white with dark cut-out letters
+GLYPH_INK = (15, 23, 42)          # #0F172A
+GLYPH_SS = 4                      # glyphs are drawn at 4x and smooth-scaled down
+BTN_COLORS = {"A": GLYPH_FILL, "B": GLYPH_FILL, "X": GLYPH_FILL, "Y": GLYPH_FILL}   # round face buttons
 
 
 def set_scale(s: float) -> None:
@@ -49,6 +52,7 @@ def set_scale(s: float) -> None:
         SCALE = s
         _fonts.clear()
         _text_cache.items.clear()
+        _glyph_cache.clear()
 
 
 def S(v: float) -> int:
@@ -316,20 +320,84 @@ def image_size(img) -> tuple[int, int]:
     return int(img.get_width() / SCALE), int(img.get_height() / SCALE)
 
 
+def _font_px(px: int, bold: bool) -> pygame.font.Font:
+    """Font at an exact physical pixel size (used for supersampled glyphs)."""
+    key = ("px", px, bold)
+    f = _fonts.get(key)
+    if f is None:
+        bundled = config.data_path("fonts", "NotoSans-Bold.ttf" if bold else "NotoSans-Regular.ttf")
+        path = bundled if os.path.isfile(bundled) else None
+        try:
+            f = pygame.font.Font(path, max(6, px))
+        except Exception:  # noqa: BLE001
+            f = pygame.font.Font(None, max(6, px))
+        _fonts[key] = f
+    return f
+
+
+def ink_size(s: str, size: int, bold: bool = False) -> tuple[int, int]:
+    """Logical size of the visible pixels of `s` (no font side bearings / line gap)."""
+    bb = _text_cache.get(s, size, (255, 255, 255), bold).get_bounding_rect()
+    return math.ceil(bb.w / SCALE), math.ceil(bb.h / SCALE)
+
+
+def text_ink(surf, s: str, pos, size: int = 20, color=TEXT, bold: bool = False, anchor: str = "center") -> None:
+    """Draw text centred on `pos` by its visible pixels: horizontally by the text, vertically by cap height."""
+    img = _text_cache.get(s, size, color, bold)
+    bb = img.get_bounding_rect()
+    cap = _text_cache.get("H", size, (255, 255, 255), bold).get_bounding_rect()   # same baseline for every label
+    px, py = P(pos)
+    y = py - cap.centery
+    if anchor == "midleft":
+        x = px - bb.left
+    elif anchor == "midright":
+        x = px - bb.right
+    else:
+        x = px - bb.centerx
+    surf.blit(img, (x, y))
+
+
+_glyph_cache: dict = {}
+
+
+def glyph_surface(label: str, size: int = 30) -> pygame.Surface:
+    """Controller glyph as an alpha surface in physical pixels, rendered at GLYPH_SS x and smooth-scaled down.
+
+    A/B/X/Y are white discs, everything else (LB, RB, MENU, VIEW, START...) a white pill; the label is a
+    dark cut-out centred on its ink bounds.
+    """
+    key = (label, size, round(SCALE, 3))
+    cached = _glyph_cache.get(key)
+    if cached is not None:
+        return cached
+    face = label in BTN_COLORS
+    fsize = int(size * (0.6 if face else 0.5))
+    if face:
+        lw, lh = size, size
+    else:
+        lw, lh = max(size + 10, text_size(label, fsize, True)[0] + 16), size - 4
+    w, h = max(2, S(lw)), max(2, S(lh))
+    ss = GLYPH_SS
+    big = pygame.Surface((w * ss, h * ss), pygame.SRCALPHA)
+    pygame.draw.rect(big, GLYPH_FILL, big.get_rect(), border_radius=min(w, h) * ss // 2)
+    txt = _font_px(int(round(fsize * SCALE * ss)), True).render(label, True, GLYPH_INK)
+    bb = txt.get_bounding_rect()
+    big.blit(txt, (big.get_width() // 2 - bb.centerx, big.get_height() // 2 - bb.centery))
+    img = pygame.transform.smoothscale(big, (w, h))
+    if len(_glyph_cache) > 200:
+        _glyph_cache.clear()
+    _glyph_cache[key] = img
+    return img
+
+
 def button_glyph(surf, label: str, center, size: int = 30) -> pygame.Rect:
-    """Controller button glyph (A/B/X/Y circle, LB/RB/MENU pill). Returns the logical rect."""
-    cx, cy = center
-    if label in BTN_COLORS:
-        r = pygame.Rect(0, 0, size, size)
-        r.center = (cx, cy)
-        circle(surf, BTN_COLORS[label], r.center, size // 2)
-        text(surf, label, r.center, int(size * 0.6), BG, bold=True, anchor="center")
-        return r
-    w = max(size + 10, text_size(label, int(size * 0.5), True)[0] + 16)
-    r = pygame.Rect(0, 0, w, size - 4)
-    r.center = (cx, cy)
-    rrect(surf, (200, 204, 212), r, radius=(size - 4) // 2)
-    text(surf, label, r.center, int(size * 0.5), BG, bold=True, anchor="center")
+    """Controller button glyph (A/B/X/Y disc, LB/RB/MENU pill). Returns the logical rect."""
+    img = glyph_surface(label, size)
+    surf.blit(img, img.get_rect(center=P(center)))
+    lw, lh = (size, size) if label in BTN_COLORS else (max(size + 10, text_size(label, int(size * 0.5), True)[0] + 16),
+                                                       size - 4)
+    r = pygame.Rect(0, 0, lw, lh)
+    r.center = (int(center[0]), int(center[1]))
     return r
 
 

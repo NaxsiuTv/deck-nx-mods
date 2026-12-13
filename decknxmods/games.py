@@ -31,6 +31,7 @@ class GameProfile:
     catalog: bool = False                    # from the built-in catalog (shown only when installed)
     engine: str = ""                         # detected from the install folder (runtime only, never saved)
     logic_mods: str = ""                     # Unreal: LogicMods folder found next to ~mods (runtime only)
+    discovered: bool = False                 # found automatically in a Steam library (runtime only)
 
     @classmethod
     def from_dict(cls, d: dict, builtin: bool = False) -> "GameProfile":
@@ -48,8 +49,18 @@ class GameProfile:
         g.builtin = builtin
         return g
 
+    @property
+    def managed(self) -> bool:
+        """True when a mod layout is known (full mod management); otherwise the game only gets an info view."""
+        return bool((self.mod_path or "").strip())
+
+    @property
+    def nexus_url(self) -> str:
+        return f"https://www.nexusmods.com/{self.nexus_domain}" if self.nexus_domain else ""
+
     def to_dict(self) -> dict:
         d = asdict(self)
+        d.pop("discovered", None)
         d.pop("builtin", None)
         d.pop("catalog", None)
         d.pop("engine", None)
@@ -105,7 +116,7 @@ def catalog_games() -> list[GameProfile]:
     return _load_file(config.data_path("catalog.json"), builtin=True, catalog=True)
 
 
-def load_games(extra_paths: list | None = None, show_all: bool = False) -> list[GameProfile]:
+def load_games(extra_paths: list | None = None, show_all: bool = False, discover: bool = True) -> list[GameProfile]:
     """Always-on built-ins + the user's games + catalog games that are installed in a Steam library.
 
     `show_all` lists the whole catalog even for games that are not installed.
@@ -120,8 +131,49 @@ def load_games(extra_paths: list | None = None, show_all: bool = False) -> list[
         if g.id in games:
             g.builtin = True  # user override of a built-in profile
         games[g.id] = g
+    if discover:
+        _add_discovered(games, extra_paths)
     _detect_engines(games, extra_paths)
     return list(games.values())
+
+
+def profile_from_folder(path: str, nexus_games: list | None = None, extra_paths: list | None = None,
+                        steam_games: list | None = None) -> GameProfile:
+    """Profile for a game folder: name / AppID from the folder, layout from the engine, Nexus page from the cache.
+
+    Without a recognised layout the profile has an empty mod_path (info view only, see GameProfile.managed).
+    """
+    from . import discovery
+    info = discovery.identify_folder(path, extra_paths, steam_games)
+    layout = info["layout"] or {}
+    nx = discovery.resolve_nexus(info["name"], nexus_games if nexus_games is not None
+                                 else discovery.load_nexus_cache())
+    d = {"id": slugify(info["name"]), "name": info["name"], "steam_appid": info["steam_appid"],
+         "nexus_domain": (nx or {}).get("domain_name", ""), "game_path": info["path"],
+         "mod_path": layout.get("mod_path", ""), "install_mode": layout.get("install_mode", "subfolder"),
+         "load_order": layout.get("load_order", ""), "game_root_markers": layout.get("game_root_markers", []),
+         "strip_prefixes": layout.get("strip_prefixes", [])}
+    g = GameProfile.from_dict(d)
+    g.engine = layout.get("engine", "")
+    return g
+
+
+def _add_discovered(games: dict, extra_paths) -> None:
+    """Every installed Steam game that has no profile yet (tooling like Proton filtered out)."""
+    from . import discovery
+    have_appids = {g.steam_appid for g in games.values() if g.steam_appid}
+    have_paths = {os.path.abspath(os.path.expanduser(g.game_path)) for g in games.values() if g.game_path}
+    nexus = discovery.load_nexus_cache()
+    found = discovery.scan_steam(extra_paths)
+    for e in found:
+        if e["appid"] in have_appids or os.path.abspath(e["path"]) in have_paths:
+            continue
+        g = profile_from_folder(e["path"], nexus, extra_paths, found)
+        g.name, g.steam_appid, g.discovered = e["name"], e["appid"], True
+        g.id = slugify(e["name"])
+        if g.id in games:
+            g.id = f"{g.id}-{e['appid']}"
+        games[g.id] = g
 
 
 def recover_installed(games: list[GameProfile], extra_paths: list | None = None) -> tuple[list[GameProfile], list[str]]:

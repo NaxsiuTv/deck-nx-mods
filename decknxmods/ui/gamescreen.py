@@ -18,7 +18,7 @@ from .base import KeyboardDialog, MenuDialog, Screen, confirm, message, write_cl
 from .collection import CollectionScreen
 from .extra import FilePicker, ModInspectScreen
 from .gfx import W, H, HEADER_H, FOOTER_H
-from .screens import GameFormScreen, ModDetailScreen, ScrollGrid, run_async, start_download
+from .screens import ModDetailScreen, ScrollGrid, locate_game_folder, run_async, start_download
 
 CONTENT_TOP = HEADER_H
 CONTENT_BOTTOM = H - FOOTER_H
@@ -1494,7 +1494,7 @@ class GameScreen(Screen):
         ] + ([("Copy Steam launch option (WINEDLLOVERRIDES)", self.copy_launch_option)]
              if engine.wants_dll_override(self.game, self.game.game_dir(self.app.settings.extra_library_paths))
              else []) + [
-            ("Edit game profile / paths", lambda: self.app.push(GameFormScreen(self.app, self.game))),
+            ("Locate Game Folder...", lambda: locate_game_folder(self.app, self.game, lambda _g: self.app.pop_to_home())),
             ("Game page on Nexus Mods",
              lambda: self.app.open_url(f"https://www.nexusmods.com/{self.game.nexus_domain}")),
             ("Reset Game Modding...  (removes EVERY mod)", self.reset_modding),

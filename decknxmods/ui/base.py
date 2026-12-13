@@ -143,13 +143,17 @@ class Screen:
 
     @staticmethod
     def footer_layout(hints, width: int = W):
-        """[(btn, label, glyph_w, pill_w, font)] and total width; shrinks the pills until they fit `width`."""
-        for fs, pad in ((19, 1.0), (17, 0.7), (15, 0.5)):
+        """[(btn, label, glyph_w, pill_w, font, pad, gap)] and total width; shrinks the pills until they fit.
+
+        Pill = pad + glyph + gap + label ink + pad, so the label is centred between glyph and edge.
+        """
+        for fs, k in ((19, 1.0), (17, 0.7), (15, 0.5)):
             pills, total = [], 0
+            pad, gap = int(round(14 * k)), int(round(10 * k))
             for btn, label in hints:
                 gw = 30 if btn in gfx.BTN_COLORS else max(44, gfx.text_size(btn, 15, True)[0] + 20)
-                pw = int((14 + 10 + 18) * pad) + gw + gfx.text_size(label, fs, True)[0]
-                pills.append((btn, label, gw, pw, fs))
+                pw = pad + gw + gap + gfx.ink_size(label, fs, True)[0] + pad
+                pills.append((btn, label, gw, pw, fs, pad, gap))
                 total += pw + 12
             if total <= width - 48:
                 break
@@ -167,12 +171,12 @@ class Screen:
         if status and room > 140:
             gfx.text(surf, status, (24, cy), 17, gfx.DIM, anchor="midleft", max_w=room)
         x = W - 24
-        for btn, label, gw, pw, fs in reversed(pills):
+        for btn, label, gw, pw, fs, pad, gap in reversed(pills):
             r = pygame.Rect(x - pw, cy - gfx.BTN_H // 2, pw, gfx.BTN_H)
             gfx.rrect(surf, gfx.PANEL, r, 12)
             gfx.rrect(surf, gfx.LINE, r, 12, width=1)
-            gfx.button_glyph(surf, btn, (r.x + 14 + gw // 2, cy), 30)
-            gfx.text(surf, label, (r.x + 14 + gw + 10, cy), fs, gfx.TEXT, bold=True, anchor="midleft")
+            gfx.button_glyph(surf, btn, (r.x + pad + gw // 2, cy), 30)
+            gfx.text_ink(surf, label, (r.x + pad + gw + gap, cy), fs, gfx.TEXT, bold=True, anchor="midleft")
             self.add_hit(r, (lambda b=btn: self.handle_action(_GLYPH_ACTION.get(b, b))))
             x = r.x - 12
 
