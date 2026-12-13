@@ -4,6 +4,11 @@ A full-screen [Nexus Mods](https://www.nexusmods.com) manager for the **Steam De
 built to run in **Gaming Mode** as a non-Steam game. Dark graphite UI with a magenta accent, usable with the
 built-in controls, any number of external pads, or the touch screen alone.
 
+> **Disclaimer:** DeckNxMods is an unofficial, community-made open-source mod manager for SteamOS / Steam Deck and is
+> not affiliated with or endorsed by Nexus Mods. "Nexus Mods" is a trademark of its owner. The app talks to the public
+> Nexus Mods API with your own personal API key and identifies itself with the `Application-Name: DeckNxMods` and
+> `Application-Version` headers; no key or token is shipped with the app.
+
 ## Features
 
 - **Controls** - D-pad / left stick to move, **A** select, **B** back, **X / Y** context actions, **LB / RB** tabs,
@@ -22,6 +27,8 @@ built-in controls, any number of external pads, or the touch screen alone.
   several variant folders (for example outfit colours) show a picker before anything is extracted.
 - **Existing mods** - mod folders are scanned at startup; mods added by hand or by other tools can be enabled,
   disabled and deleted.
+- **Remove all mods** - Options > *Remove all mods...* turns every enabled mod off, deletes its files (files that are
+  already gone are fine), restores game files it had replaced and updates the home counter without a restart.
 - **Game actions** - **Launch game** (`steam://rungameid/<AppID>`), **Disable All** (Vanilla mode, reversible)
   and **Reset Game Modding** (with confirmation).
 - **Game tabs** - three: **Browse** (search bar, a swipeable *Collections* carousel and the *Mods* grid; Trending is a
@@ -270,7 +277,8 @@ Account & API**. Paste it with the **Paste** button, type it with the on-screen 
 
 ## Adding games
 
-In the app: the **Add a game** tile (or **X** on a game to edit it). Or by hand in
+Installed Steam games (internal storage and SD card) appear by themselves. For anything else use the **Add a game**
+tile (**Locate Game Folder**); **X** on a game opens its options. Profiles can also be written by hand in
 `~/.config/DeckNxMods/games.json`:
 
 ```json
@@ -339,8 +347,8 @@ Esc (B), F3 (X), F4 (Y), PgUp / PgDn (LB / RB), F10 (MENU), F9 (VIEW).
 - FOMOD: steps, groups, flags, file dependencies and conditional installs are supported; installer scripts
   (C# / `.dll`) are ignored.
 - Update checks for DeckNxMods itself need access to the release repository; for a **private** repository put a
-  read-only `github_token` in `settings.json` (there is no field for it in the UI). The update is a package
-  downloaded to `~/Downloads` that you install with `install.sh`.
+  read-only token in **Settings > Updates & About > GitHub Token**. **Update & Restart** downloads, verifies
+  (SHA-256) and installs the new release in place.
 - Conflicts are detected by file path; the contents of `.pak` files are not compared.
 - The public Nexus API has no per-mod picture list or bug reports. The gallery shows the mod's main picture plus
   the screenshots embedded in its description, and a mod's **Bugs** tab links to the bug list on nexusmods.com.
@@ -348,6 +356,16 @@ Esc (B), F3 (X), F4 (Y), PgUp / PgDn (LB / RB), F10 (MENU), F9 (VIEW).
   the defaults are used.
 - Mod-specific catalog notes (load orders, loaders) are best effort and untested on a real Steam Deck.
 - Not tested on a physical Steam Deck; Nexus-account features need a real API key.
+
+## Support the project
+
+DeckNxMods is free and always will be. If it saved you time and you would like to chip in, voluntary support is
+welcome but never expected:
+
+- Ko-fi: _your link here_
+- Buy Me a Coffee: _your link here_
+
+Please also support the mod authors on [Nexus Mods](https://www.nexusmods.com) - endorse the mods you use.
 
 ## License
 

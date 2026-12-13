@@ -322,6 +322,13 @@ class App:
         return bool(e.get("SteamAppId") or e.get("SteamGameId") or e.get("GAMESCOPE_WAYLAND_DISPLAY")
                     or e.get("XDG_CURRENT_DESKTOP", "").lower() == "gamescope")
 
+    def refresh_home_counts(self) -> None:
+        """Recount the mods shown on the home tiles right now (the home screen sits below the open game)."""
+        for s in self.stack:
+            f = getattr(s, "refresh_counts", None)
+            if f:
+                f()
+
     def hide_game(self, g) -> None:
         from .games import game_token
         tok = game_token(g)

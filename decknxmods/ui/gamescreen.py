@@ -1131,6 +1131,7 @@ class GameScreen(Screen):
         def ok(_):
             self.app.toast(f"Removed: {mod.name}", "ok")
             self.on_resume()
+            self.app.refresh_home_counts()
 
         run_async(self.app, lambda: self.app.mods.uninstall(self.game, mod.key), ok)
 
@@ -1469,11 +1470,39 @@ class GameScreen(Screen):
 
         run_async(self.app, work, ok, fail)
 
+    def remove_all_mods(self) -> None:
+        """Bulk removal: enabled mods are unmounted first, files that are already gone are fine, no restart needed."""
+        n = len(self.app.mods.list(self.game))
+        if not n:
+            self.app.toast("No mods are installed for this game", "info")
+            return
+
+        def go():
+            def ok(res):
+                removed, failed = res
+                self.selected = set()
+                self.list_sel = 0
+                if failed:
+                    message(self.app, "Some mods could not be removed",
+                            "\n".join(f"- {name}: {err}" for name, err in failed[:8])
+                            + "\n\nThe rest were removed. Fix the problem (e.g. file permissions) and try again.")
+                else:
+                    self.app.toast(f"Removed {len(removed)} mod(s)", "ok", 4)
+                self.on_resume()
+                self.app.refresh_home_counts()
+
+            run_async(self.app, lambda: self.app.mods.remove_mods(self.game), ok)
+
+        confirm(self.app, "Remove all mods?", f"All {n} installed mod(s) of {self.game.name} will be turned off and "
+                "deleted. Game files they replaced are restored. Your downloaded archives are kept.",
+                go, yes="Remove all")
+
     def reset_modding(self) -> None:
         def go():
             def ok(n):
                 self.app.toast(f"Reset complete - removed {n} mod(s)", "ok", 5)
                 self.on_resume()
+                self.app.refresh_home_counts()
 
             run_async(self.app, lambda: self.app.mods.reset_modding(self.game), ok)
 
@@ -1513,6 +1542,7 @@ class GameScreen(Screen):
             ("Locate Game Folder...", lambda: locate_game_folder(self.app, self.game, lambda _g: self.app.pop_to_home())),
             ("Game page on Nexus Mods",
              lambda: self.app.open_url(f"https://www.nexusmods.com/{self.game.nexus_domain}")),
+            ("Remove all mods...", self.remove_all_mods),
             ("Reset Game Modding...  (removes EVERY mod)", self.reset_modding),
         ]
         self.app.push(MenuDialog(

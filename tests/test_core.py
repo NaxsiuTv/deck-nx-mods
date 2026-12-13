@@ -1,5 +1,6 @@
 import importlib
 import os
+import shutil
 import zipfile
 
 import pytest
@@ -2146,3 +2147,148 @@ def test_ui_loop_guard_survives_a_failing_frame(env):
     bad2 = App._guard(app, lambda: {}["k"], "update")
     assert ok is True and bad1 is False and bad2 is False and app.errors == 2
     assert len(toasts) == 1                                              # rate-limited, never a toast per frame
+
+
+# ------------------------------------------------------------------ bulk removal, API headers, compliance
+def test_remove_all_mods_unmounts_enabled_and_tolerates_missing_files(env):
+    tmp, config, games, mm = env
+    sb, gd = _sb_game(env, tmp)
+    man = mm.ModManager(config.Settings())
+    keys = []
+    for i, n in enumerate(("Alpha", "Beta", "Gamma", "Delta"), 1):
+        arc = tmp / f"{n}.zip"
+        with zipfile.ZipFile(arc, "w") as z:
+            z.writestr(f"{n}_P.pak", n)
+        keys.append(man.install_archive(sb, str(arc), n, mod_id=i, file_id=1).key)
+    man.disable(sb, keys[1])                                            # Beta is disabled
+    mods = {m.key: m for m in man.list(sb)}
+    os.unlink(gd / mods[keys[0]].files[0])                              # enabled mod whose game file is already gone
+    shutil.rmtree(man.staging_dir(sb, keys[1]))                         # disabled mod whose staging copy is gone
+    assert man.get(sb, keys[2]).enabled and man.get(sb, keys[3]).enabled
+    removed, failed = man.remove_mods(sb)
+    assert sorted(removed) == ["Alpha", "Beta", "Delta", "Gamma"] and failed == []
+    assert man.list(sb) == [] and man.installed_count(sb) == 0
+    md = gd / "SB" / "Content" / "Paks" / "~mods"
+    assert not md.exists() or not any(md.iterdir())                     # unmounted, empty folders pruned
+    assert not os.path.exists(os.path.join(config.STAGING_DIR, sb.id, keys[2]))
+    assert man.remove_mods(sb) == ([], [])                              # nothing left: no error
+
+
+def test_remove_all_keeps_going_when_one_mod_cannot_be_unmounted(env, monkeypatch):
+    tmp, config, games, mm = env
+    sb, gd = _sb_game(env, tmp)
+    man = mm.ModManager(config.Settings())
+    keys = []
+    for i, n in enumerate(("Alpha", "Beta", "Gamma"), 1):
+        arc = tmp / f"{n}.zip"
+        with zipfile.ZipFile(arc, "w") as z:
+            z.writestr(f"{n}_P.pak", n)
+        keys.append(man.install_archive(sb, str(arc), n, mod_id=i, file_id=1).key)
+    real = mm.os.unlink
+
+    def locked(path, *a, **k):
+        if "Beta_P.pak" in str(path):
+            raise PermissionError(13, "Operation not permitted")
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(mm.os, "unlink", locked)
+    monkeypatch.setattr(mm.os, "chmod", lambda *a, **k: None)
+    removed, failed = man.remove_mods(sb)
+    monkeypatch.setattr(mm.os, "unlink", real)
+    assert sorted(removed) == ["Alpha", "Gamma"] and [f[0] for f in failed] == ["Beta"]
+    assert [m.name for m in man.list(sb)] == ["Beta"]                   # kept: its file is still in the game
+    assert man.remove_mods(sb)[1] == []                                  # works once the file is not locked
+
+
+def test_remove_all_works_when_the_game_folder_is_gone_and_uninstall_of_enabled_mod(env):
+    tmp, config, games, mm = env
+    sb, gd = _sb_game(env, tmp)
+    man = mm.ModManager(config.Settings())
+    arc = tmp / "Solo.zip"
+    with zipfile.ZipFile(arc, "w") as z:
+        z.writestr("Solo_P.pak", "S")
+    k = man.install_archive(sb, str(arc), "Solo", mod_id=9, file_id=1).key
+    man.uninstall(sb, k)                                                 # an enabled mod, one call, no toggling first
+    assert man.list(sb) == []
+    k = man.install_archive(sb, str(arc), "Solo", mod_id=9, file_id=1).key
+    shutil.rmtree(gd)                                                    # SD card pulled: the game folder is gone
+    removed, failed = man.remove_mods(sb)
+    assert removed == ["Solo"] and failed == [] and man.list(sb) == []
+
+
+def test_home_counter_refreshes_after_removal(env):
+    tmp, config, games, mm = env
+    from types import SimpleNamespace
+    from decknxmods.app import App
+    from decknxmods.ui import screens
+    calls = []
+    home = SimpleNamespace(refresh_counts=lambda: calls.append(1))
+    app = SimpleNamespace(stack=[home, SimpleNamespace()])
+    App.refresh_home_counts(app)
+    assert calls == [1]
+    assert hasattr(screens.HomeScreen, "refresh_counts")
+
+
+def test_every_nexus_api_request_carries_application_headers(monkeypatch):
+    import requests
+    from decknxmods import APP_NAME, __version__, nexus
+    seen = []
+
+    class Resp:
+        status_code = 200
+        headers = {}
+        text = "{}"
+
+        def json(self):
+            return {"data": {}}
+
+        def raise_for_status(self):
+            pass
+
+        def close(self):
+            pass
+
+    def fake_send(self, request, **kw):
+        seen.append(request)
+        return Resp()
+
+    monkeypatch.setattr(requests.Session, "send", fake_send)
+    c = nexus.NexusClient("test-key-not-real")
+    c._v1("/users/validate.json")
+    c._gql("query { x }")
+    c.session.get("https://api.nexusmods.com/v1/games.json", headers={"apikey": "k"})
+    anon = nexus.NexusClient("")
+    anon._gql("query { x }")
+    assert len(seen) == 4
+    for req in seen:
+        assert req.url.startswith("https://api.nexusmods.com/")
+        assert req.headers["Application-Name"] == APP_NAME == "DeckNxMods"
+        assert req.headers["Application-Version"] == __version__
+        assert req.headers["User-Agent"].startswith(f"{APP_NAME}/{__version__}")
+
+
+def test_no_secrets_committed_and_disclaimer_present():
+    import pathlib, re, subprocess
+    root = pathlib.Path(__file__).resolve().parent.parent
+    files = subprocess.run(["git", "ls-files"], cwd=root, capture_output=True, text=True).stdout.splitlines()
+    leak = re.compile(r"(?i)(apikey|api_key|token|password|secret)[\"']?\s*[:=]\s*[\"'][A-Za-z0-9+/=_\-]{24,}[\"']"
+                      r"|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}")
+    bad = []
+    for f in files:
+        if f.startswith("graphify-out") or not f.endswith((".py", ".sh", ".md", ".json", ".yml", ".txt", ".desktop")):
+            continue
+        if not (root / f).is_file():
+            continue
+        text = (root / f).read_text(encoding="utf-8", errors="replace")
+        if f != "tests/test_core.py" and leak.search(text):
+            bad.append(f)
+    assert not bad, f"possible hard-coded credentials in {bad}"
+    from decknxmods import DISCLAIMER
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    assert DISCLAIMER in readme.replace("\n> ", " ").replace("\r", "") or "not\n> affiliated" in readme
+    assert "unofficial, community-made open-source mod manager" in DISCLAIMER
+    assert (root / "LICENSE").read_text(encoding="utf-8").startswith("MIT License")
+    from decknxmods.ui import screens
+    import inspect
+    src = inspect.getsource(screens.SettingsScreen)
+    assert "DISCLAIMER" in src

@@ -558,18 +558,85 @@ class ModManager:
         (self.enable if enabled else self.disable)(game, key)
         self.apply_order(game)
 
+    def _unmount(self, game: GameProfile, mod: InstalledMod, root: str | None, owners: dict[str, str]) -> None:
+        """Take a mod's files out of the game folder for good. Lenient: files that are already gone, a game folder
+        that is not there (SD card removed) and read-only files never stop the removal (PermissionError does, after
+        one chmod retry, so a mod is never dropped from the registry while its files are still in the game)."""
+        if not root or not os.path.isdir(root):
+            return                                           # nothing mounted anywhere we can reach
+        mods_root = os.path.join(root, *game.mod_path.strip("/").split("/"))
+        stop = {os.path.realpath(mods_root), os.path.realpath(root)}
+        for rel in mod.files:
+            dst = os.path.join(root, *rel.split("/"))
+            if rel in owners:                                # another enabled mod owns this path: give it back
+                other = os.path.join(self.staging_dir(game, owners[rel]), *rel.split("/"))
+                if os.path.isfile(other):
+                    shutil.copy2(other, dst)
+                continue
+            bak = os.path.join(self._backup_dir(game, mod.key), *rel.split("/"))
+            if rel in mod.backups and os.path.isfile(bak):   # a game file this mod had overwritten
+                shutil.copy2(bak, dst)
+                continue
+            try:
+                os.unlink(dst)
+            except FileNotFoundError:
+                pass
+            except PermissionError:
+                os.chmod(dst, 0o666)
+                os.unlink(dst)
+            _prune_empty_dirs(os.path.dirname(dst), stop_at=stop)
+
     def uninstall(self, game: GameProfile, key: str) -> None:
+        """Remove one mod, enabled or not (an enabled mod is unmounted first)."""
+        done, failed = self.remove_mods(game, [key])
+        if failed:
+            raise InstallError(failed[0][1])
+
+    def remove_mods(self, game: GameProfile, keys: list[str] | None = None) -> tuple[list[str], list[tuple[str, str]]]:
+        """Bulk removal: unmount enabled mods, delete files / staging / backups and registry entries - all in one go.
+
+        Missing files are fine; a mod that cannot be unmounted (permission error) is kept and reported.
+        Returns (removed names, [(name, error)]). One broken mod never stops the others.
+        """
+        removed, failed = [], []
         with self.lock:
-            mod = self.get(game, key)
-            if not mod:
-                return
-            if mod.enabled:
-                self.disable(game, key)
-            shutil.rmtree(self.staging_dir(game, key), ignore_errors=True)
-            shutil.rmtree(self._backup_dir(game, key), ignore_errors=True)
-            vanilla = [k for k in self._raw(game).get("vanilla", []) if k != key]
-            self._save(game, [m for m in self.list(game) if m.key != key], vanilla)
-        log.info("Uninstalled %s from %s", key, game.id)
+            mods = self.list(game)
+            if keys is not None:
+                mods = [m for m in mods if m.key in set(keys)]
+            if not mods:
+                return removed, failed
+            try:
+                root = game.game_dir(self.settings.extra_library_paths)
+            except Exception:  # noqa: BLE001
+                root = None
+            failed_keys: set[str] = set()
+            owners = {}                                      # paths still owned by enabled mods that stay
+            for m in self.list(game):
+                if m.enabled and m.key not in {x.key for x in mods}:
+                    for f in m.files:
+                        owners[f] = m.key
+            for m in mods:
+                try:
+                    if m.enabled:                            # a disabled mod has nothing in the game folder to undo
+                        self._unmount(game, m, root, owners)
+                except Exception as e:  # noqa: BLE001
+                    log.error("Could not unmount %s: %s", m.key, e)
+                    failed.append((m.name, str(e)))
+                    failed_keys.add(m.key)
+                    continue
+                shutil.rmtree(self.staging_dir(game, m.key), ignore_errors=True)
+                shutil.rmtree(self._backup_dir(game, m.key), ignore_errors=True)
+                removed.append(m.name)
+            gone_keys = {m.key for m in mods} - failed_keys
+            keep = [m for m in self.list(game) if m.key not in gone_keys]
+            vanilla = [k for k in self._raw(game).get("vanilla", []) if k not in gone_keys]
+            self._save(game, keep, vanilla)
+            try:
+                self.apply_order(game)
+            except Exception as e:  # noqa: BLE001 - the mods are removed; a stale order file is not worth an error
+                log.warning("Could not re-apply the load order after removal: %s", e)
+        log.info("Removed %d mod(s) from %s (%d failed)", len(removed), game.id, len(failed))
+        return removed, failed
 
     # ----------------------------------------------------- vanilla / reset
     def is_vanilla(self, game: GameProfile) -> bool:
@@ -603,8 +670,7 @@ class ModManager:
         with self.lock:
             self.scan_unmanaged(game)
             mods = self.list(game)
-            for m in mods:
-                self.uninstall(game, m.key)
+            self.remove_mods(game, [m.key for m in mods])
             md = game.mods_dir(self.settings.extra_library_paths)
             if md and os.path.isdir(md) and not game.shared_mod_dir:   # never wipe a folder with base-game files
                 for n in os.listdir(md):

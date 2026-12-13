@@ -8,7 +8,7 @@ import time
 
 import pygame
 
-from .. import APP_NAME, __version__, backup, config, log, nxm_register, steam
+from .. import APP_NAME, DISCLAIMER, __version__, backup, config, log, nxm_register, steam
 from ..downloads import Task
 from ..games import GameProfile, _user_entries, delete_user_game, save_user_game
 from ..nexus import fmt_date, gallery_urls, human_count, human_size, strip_markup, vtag
@@ -166,6 +166,12 @@ class HomeScreen(Screen):
 
     def on_resume(self) -> None:
         self.refresh()
+
+    def refresh_counts(self) -> None:
+        mods = self.app.mods
+        games = list(self.app.games)
+        run_async(self.app, lambda: {g.id: mods.installed_count(g) for g in games},
+                  lambda c: setattr(self, "counts", c))
 
     @property
     def count(self) -> int:
@@ -919,6 +925,8 @@ class SettingsScreen(Screen):
                      "restarts DeckNxMods."),
                 dict(kind="info", label="Version", value=f"{APP_NAME} {__version__}", button="About",
                      fn=self.about, desc="Data folder: " + config.DATA_DIR),
+                dict(kind="info", label="Not affiliated with Nexus Mods", value="", button="Read",
+                     fn=self.about, desc=DISCLAIMER),
                 dict(kind="button", label="GitHub Token", value=self._token_text(), button="Edit",
                      fn=self.edit_token,
                      desc="Only needed when releases come from a private repository: a GitHub personal access "
@@ -1299,7 +1307,7 @@ class SettingsScreen(Screen):
                 "Nexus Mods manager for Steam Deck.\n\nControls: D-pad / stick to move, A select, B back, "
                 "X / Y actions, LB / RB tabs, MENU options, VIEW launch game. Every screen also works with "
                 "touch: tap to select, drag to scroll.\n\n"
-                f"Data: {config.DATA_DIR}\nConfig: {config.CONFIG_DIR}")
+                f"{DISCLAIMER}\n\nData: {config.DATA_DIR}\nConfig: {config.CONFIG_DIR}")
 
     # ----------------------------------------------------------------- draw
     def draw(self, surf):
