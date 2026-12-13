@@ -9,3 +9,15 @@ third_party/
 decknxmods/data/fonts/
 
 graphify-out/
+
+.env
+.env.*
+*.log
+.venv/
+venv/
+.idea/
+.vscode/
+.claude/
+.DS_Store
+Thumbs.db
+*.egg-info/

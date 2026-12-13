@@ -707,7 +707,7 @@ def main(argv: list[str] | None = None) -> int:
             print("Steam userdata folder not found - sign in to Steam at least once.")
             return 1
         for w in written:
-            print("Zaktualizowano:", w)
+            print("Updated:", w)
         return 0
 
     config.ensure_dirs()
