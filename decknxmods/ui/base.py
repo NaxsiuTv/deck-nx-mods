@@ -116,10 +116,11 @@ class Screen:
                     back_label: str = "<- Back") -> None:
         gfx.rrect(surf, gfx.BG2, (0, 0, W, HEADER_H), 0)
         gfx.line(surf, gfx.LINE, (0, HEADER_H - 1), (W, HEADER_H - 1))
-        back = pygame.Rect(16, (HEADER_H - gfx.BTN_H) // 2, 132 if back_label != "<- Back" else 118, gfx.BTN_H)
+        bw = {"<": 64, "<- Back": 118}.get(back_label, 92 if len(back_label) <= 4 else 132)
+        back = pygame.Rect(16, (HEADER_H - gfx.BTN_H) // 2, bw, gfx.BTN_H)
         gfx.rrect(surf, gfx.PANEL_HI, back, 12)
         gfx.rrect(surf, gfx.LINE, back, 12, width=1)
-        gfx.text(surf, back_label, back.center, 20, gfx.TEXT, bold=True, anchor="center")
+        gfx.text(surf, back_label, back.center, 26 if back_label == "<" else 20, gfx.TEXT, bold=True, anchor="center")
         self.add_hit(back.inflate(8, 8), self.go_back)
         x = back.right + 20
         if subtitle:
@@ -196,11 +197,23 @@ class MenuDialog(Screen):
         if self.on_cancel:
             self.on_cancel()
 
+    VISIBLE = 8
+
+    def _scroll_by(self, rows: int) -> None:
+        """Pointer / wheel scrolling: move the window and keep the highlight inside it."""
+        top = max(0, len(self.items) - self.VISIBLE)
+        self.scroll = max(0, min(top, self.scroll + rows))
+        self.sel = max(self.scroll, min(self.scroll + self.VISIBLE - 1, self.sel))
+
     def handle_action(self, a: str) -> None:
         if a == inp.UP:
             self.sel = (self.sel - 1) % len(self.items)
         elif a == inp.DOWN:
             self.sel = (self.sel + 1) % len(self.items)
+        elif a == inp.LB:
+            self._scroll_by(-self.VISIBLE)
+        elif a == inp.RB:
+            self._scroll_by(self.VISIBLE)
         elif a == inp.A:
             self._choose(self.sel)
         elif a == inp.B:
@@ -211,7 +224,7 @@ class MenuDialog(Screen):
         self.add_hit((0, 0, W, H), self.cancel)           # tap outside = cancel
         msg_lines = gfx.wrap(self.message, 19, self.width - 64) if self.message else []
         row_h = 56
-        visible = min(len(self.items), 8)
+        visible = min(len(self.items), self.VISIBLE)
         h = 92 + len(msg_lines) * 26 + (16 if msg_lines else 0) + visible * (row_h + 8) + 28
         h = min(h, H - 40)
         box = pygame.Rect(0, 0, self.width, h)
@@ -245,8 +258,13 @@ class MenuDialog(Screen):
                           area.h, gap=0)
 
     def on_drag(self, dx, dy) -> None:
-        if abs(dy) > 8 and len(self.items) > 8:
-            self.scroll = max(0, min(len(self.items) - 8, self.scroll - (1 if dy > 0 else -1)))
+        if len(self.items) <= self.VISIBLE:
+            return
+        self._acc = getattr(self, "_acc", 0.0) - dy          # pixels -> rows (wheel gives 70 per notch)
+        rows = int(self._acc / 64)
+        if rows:
+            self._acc -= rows * 64
+            self._scroll_by(rows)
 
 
 def message(app, title: str, text: str, then=None) -> None:
@@ -314,6 +332,7 @@ class TextInputDialog(Screen):
         self.app.inputs.text_mode = True
         try:
             pygame.key.start_text_input()
+            pygame.key.set_repeat(380, 35)            # holding Backspace keeps deleting
         except Exception:  # noqa: BLE001
             pass
 
@@ -321,6 +340,7 @@ class TextInputDialog(Screen):
         self.app.inputs.text_mode = False
         try:
             pygame.key.stop_text_input()
+            pygame.key.set_repeat(0)
         except Exception:  # noqa: BLE001
             pass
         if osk.gaming_mode():
@@ -427,6 +447,11 @@ class TextInputDialog(Screen):
         gfx.rrect(surf, gfx.BG, field, 12)
         gfx.rrect(surf, gfx.ACCENT, field, 12, width=2)
         self.add_hit(field, self.open_keyboard)             # tapping the field raises Steam's keyboard
+        if self.value:                                      # one-tap clear inside the field
+            xr = pygame.Rect(field.right - 52, field.centery - 20, 40, 40)
+            gfx.circle(surf, gfx.PANEL_HI, xr.center, 17)
+            gfx.text(surf, "x", xr.center, 22, gfx.TEXT, bold=True, anchor="center")
+            self.add_hit(xr.inflate(10, 10), lambda: setattr(self, "value", ""))
         try:
             pygame.key.set_text_input_rect(gfx.R(field))    # hint for the system keyboard placement
         except Exception:  # noqa: BLE001

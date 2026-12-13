@@ -588,6 +588,8 @@ CATALOG_APPIDS = {
     "eldenring": "1245620", "reddeadredemption2": "1174180", "stardewvalley": "413150",
     "monsterhunterworld": "582010", "palworld": "1623730", "sekiro": "814380",
     "finalfantasy7remake": "1462040", "clairobscurexpedition33": "1903340",
+    "bayonetta": "460790", "nierautomata": "524220", "liesofp": "1627720", "blackmythwukong": "2358720",
+    "monsterhunterrise": "1446780",
 }
 
 
@@ -803,3 +805,112 @@ def test_text_dialog_takes_typed_text_and_enter():
     d.handle_key(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_BACKSPACE, mod=0))
     d.handle_key(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN, mod=0))
     assert "abc" in got
+
+
+# ------------------------------------------------------------------ v0.5.0
+def _pak_game(games):
+    return next(g for g in games.load_games() if g.id == "stellarblade")
+
+
+def test_conflict_index_marks_winners(env):
+    _, config, games, mm = env
+    from decknxmods import health
+    from decknxmods.modmanager import InstalledMod
+    g = _pak_game(games)
+    m = mm.ModManager(config.Settings.load())
+    base = "SB/Content/Paks/~mods/%03d_%s/"
+    m._save(g, [InstalledMod(key="a", name="A", files=[base % (1, "A") + "x.pak", base % (1, "A") + "only_a.pak"]),
+                InstalledMod(key="b", name="B", files=[base % (2, "B") + "x.pak"]),
+                InstalledMod(key="c", name="C", files=[base % (3, "C") + "z.pak"]),
+                InstalledMod(key="d", name="D", enabled=False, files=[base % (4, "D") + "x.pak"])])
+    idx = health.conflict_index(m, g)
+    assert set(idx) == {"a", "b"}                                   # C is clean, D is disabled
+    assert idx["a"]["files"] == 1 and idx["a"]["with"] == ["B"]
+    assert (idx["a"]["wins"], idx["a"]["loses"]) == (0, 1)          # .pak: the later mod wins
+    assert (idx["b"]["wins"], idx["b"]["loses"]) == (1, 0)
+
+
+def test_fix_all_explains_manual_issues():
+    from decknxmods import health
+    issues = [health.Issue("conflict:a|b", "warn", "Conflict: a <-> b"),
+              health.Issue("req:1:2", "warn", "needs X"),
+              health.Issue("unmanaged", "info", "hand mods", fix="adopt")]
+    text = health.describe_manual(issues)
+    assert "1 file conflict" in text and "1 missing requirement" in text and "Load Order" in text
+    assert health.describe_manual([issues[2]]) == ""
+
+
+def test_download_queue_survives_restart_and_prunes(env, tmp_path):
+    _, config, games, mm = env
+    from decknxmods.downloads import DownloadManager, Task
+    s = config.Settings.load()
+    dm = DownloadManager(lambda: None, mm.ModManager(s), s)
+    g = games.load_games()[0]
+    t1 = Task(game=g, name="pending", mod_id=7, file_id=9, file_name="a.zip", collection="slug", unattended=True)
+    t1.state = "queued"
+    t2 = Task(game=g, name="finished")
+    t2.state, t2.finished_at = "done", 1.0
+    t3 = Task(game=g, name="downloading", mod_id=8, file_id=10)
+    t3.state = "downloading"
+    dm.tasks = [t1, t2, t3]
+    path = str(tmp_path / "queue.json")
+    assert dm.save_queue(path) == 2                                 # the finished task is not saved
+    dm.tasks = []
+    dm._q = type(dm._q)()                                           # stop the workers from touching the tasks
+    assert dm.restore_queue(path, games.load_games()) == 2
+    assert {(t.name, t.mod_id, t.collection, t.unattended) for t in dm.tasks} == {
+        ("pending", 7, "slug", True), ("downloading", 8, "", False)}
+    assert not os.path.exists(path)
+    done = Task(game=g, name="old")
+    done.state, done.finished_at = "done", 100.0
+    fresh = Task(game=g, name="new")
+    fresh.state, fresh.finished_at = "done", 1000.0
+    err = Task(game=g, name="err")
+    err.state, err.finished_at = "error", 100.0
+    dm.tasks = [done, fresh, err]
+    assert dm.prune_finished(max_age=20, now=1005.0) == 1 and [t.name for t in dm.tasks] == ["new", "err"]
+    dm.clear_finished()
+    assert dm.tasks == []
+
+
+def test_menu_dialog_scrolls_with_wheel_and_pad():
+    pygame = pytest.importorskip("pygame")
+    from types import SimpleNamespace
+    from decknxmods.ui import base, input as inp
+    app = SimpleNamespace(inputs=SimpleNamespace(text_mode=False), pop=lambda s: None)
+    d = base.MenuDialog(app, "T", [(f"item {i}", None) for i in range(30)])
+    d.on_wheel(-1)                                                  # mouse wheel down
+    assert d.scroll >= 1 and d.scroll <= d.sel <= d.scroll + d.VISIBLE - 1
+    before = d.scroll
+    d.on_drag(0, -200)                                              # finger drag up
+    assert d.scroll > before
+    d.handle_action(inp.RB)
+    assert d.scroll > before + 3
+    d.on_wheel(10)
+    assert d.scroll >= 0
+
+
+def test_game_screen_search_opens_ids_and_links(env):
+    pytest.importorskip("pygame")
+    from types import SimpleNamespace
+    from decknxmods.ui import gamescreen
+    pushed = []
+    g = SimpleNamespace(nexus_domain="residentevil42023", name="RE4", id="re4")
+    fake = SimpleNamespace(game=g, app=SimpleNamespace(push=pushed.append, games=[g], toast=lambda *a, **k: None,
+                                                       client=None),
+                           _open_mod=lambda *a, **k: pushed.append(("mod",) + a),
+                           open_collection_ref=lambda t: pushed.append(("col", t)),
+                           _probe_collection=lambda slug, t: pushed.append(("probe", slug)))
+    so = lambda t: gamescreen.GameScreen.smart_open(fake, t)       # noqa: E731
+    assert so("1496") and pushed[-1] == ("mod", 1496)
+    assert so("https://www.nexusmods.com/residentevil42023/mods/467?tab=files") and pushed[-1] == ("mod", 467,
+                                                                                                    "residentevil42023")
+    assert so("https://www.nexusmods.com/games/residentevil42023/collections/cdj7fh") and pushed[-1][0] == "col"
+    assert so("cdj7fh") and pushed[-1] == ("probe", "cdj7fh")
+    assert not so("outfit") and not so("hair mod")
+
+
+def test_install_script_shows_key_preview():
+    src = open(os.path.join(os.path.dirname(__file__), "..", "packaging", "install.sh"), encoding="utf-8").read()
+    assert "read -r -s" not in src                                   # the key is visible while pasting
+    assert 'API_KEY="${API_KEY//[[:space:]]/}"' in src and "Received $n characters" in src

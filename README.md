@@ -24,15 +24,36 @@ built-in controls, any number of external pads, or the touch screen alone.
   disabled and deleted.
 - **Game actions** - **Launch game** (`steam://rungameid/<AppID>`), **Disable All** (Vanilla mode, reversible)
   and **Reset Game Modding** (with confirmation).
-- **Game tabs** - Browse, Trending, Tracked, My Mods, Load Order, Health (conflicts, missing requirements,
-  quick fixes), Updates (mods and DeckNxMods itself) and Downloaded (install archives from `~/Downloads`).
+- **Game tabs** - three: **Browse** (search bar, a swipeable *Collections* carousel and the *Mods* grid; Trending is a
+  sort option), **Manage** (My Mods, Load Order, Health, Updates) and **Downloads** (queue + archives).
 - **Steam** - Steam libraries are detected automatically, including the SD card.
 - **`nxm://` links** - the "Mod Manager Download" button on Nexus (Desktop Mode) hands the file to the running
   app (this is the way to install with a Free account).
 
+### New in 0.5.0
+
+- **Browse** - one page: a search bar, a horizontal *Collections* carousel (swipe it, or LEFT/RIGHT) and the *Mods*
+  grid below. The search bar also opens a mod by **ID** (`1496`), by **link** (a nexusmods.com mod or collection URL) or
+  by a collection **code** (`cdj7fh`). Tracked is gone; Trending is a sort option.
+- **Manage** - My Mods, Load Order, Health and Updates in one area. **Load Order** flags every mod that shares files
+  with another one (`!` badge, highlighted row, who wins and with whom it conflicts), has *Enable/Disable* on each
+  row and a *Show only conflicting mods* filter. **Fix all** in Health explains what it cannot repair itself.
+- **Downloads** - the live queue and the archives in one list. Finished installs vanish by themselves after a few
+  seconds, *Clear finished* is instant. Tick several archives to delete or install them, or *Delete all*. Unfinished
+  downloads are saved when you exit and continue at the next start; installs that are running are allowed to finish.
+- **Text input** - a *Clear* button in every text field and next to *Paste* for the API key, and holding Backspace
+  repeats. `install.sh` now shows the pasted key (trimmed, first/last 4 characters and its length).
+- **Options menu** and scrolling - scrolls with the wheel, touch, D-pad / stick and keyboard; no duplicates of the
+  Launch / Disable All buttons.
+- **Mod page** - a thumbnail strip under the picture (active one framed), `1/N` counter, and **Posts** next to **Bugs**
+  (Nexus does not publish a mod's posts or bugs through its public API, so those tabs open the Nexus page, together
+  with Files, Images, Videos, Stats and Logs).
+- **Catalog** - added Bayonetta, NieR: Automata, Lies of P, Black Myth: Wukong and Monster Hunter Rise; **Add a game**
+  now offers the catalog first, and a custom game only needs a name.
+
 ### New in 0.4.0
 
-- **Nexus Collections** - a **Collections** tab in every game (browse, search, sort) plus **Y > link / code** to open a
+- **Nexus Collections** - a **Collections** tab in every game (browse, search, sort) plus the search bar to open a
   collection from a `nexusmods.com/.../collections/<slug>` link or just its slug (for example `cdj7fh`). The
   collection page shows name, author, number of mods, total size, description and every mod in it.
   **Install Collection** (magenta) reads the revision manifest (`collection.json`: modId, fileId, version and the
@@ -126,7 +147,7 @@ Account & API**. Paste it with the **Paste** button, type it with the on-screen 
 
 > Nexus Mods only allows direct downloads from apps for **Premium** accounts. With a Free account, use
 > "Mod Manager Download" on the mod page in Desktop Mode (the `nxm://` link opens DeckNxMods) or download in a
-> browser and install from the **Downloaded** tab. Browsing and searching work without a key.
+> browser and install from the **Downloads** tab. Browsing and searching work without a key.
 
 ## Adding games
 

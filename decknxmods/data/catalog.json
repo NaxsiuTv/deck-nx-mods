@@ -265,6 +265,95 @@
         "Expedition 33"
       ],
       "load_order": "pak_prefix"
+    },
+    {
+      "id": "bayonetta",
+      "name": "Bayonetta",
+      "steam_appid": "460790",
+      "nexus_domain": "bayonetta",
+      "mod_path": "data",
+      "install_mode": "root",
+      "game_root_markers": [
+        "data"
+      ],
+      "strip_prefixes": [],
+      "wrap_markers": [],
+      "steam_dir_names": [
+        "Bayonetta"
+      ],
+      "shared_mod_dir": true
+    },
+    {
+      "id": "nierautomata",
+      "name": "NieR: Automata",
+      "steam_appid": "524220",
+      "nexus_domain": "nierautomata",
+      "mod_path": "data",
+      "install_mode": "root",
+      "game_root_markers": [
+        "data"
+      ],
+      "strip_prefixes": [],
+      "wrap_markers": [],
+      "steam_dir_names": [
+        "NieRAutomata"
+      ],
+      "shared_mod_dir": true
+    },
+    {
+      "id": "liesofp",
+      "name": "Lies of P",
+      "steam_appid": "1627720",
+      "nexus_domain": "liesofp",
+      "mod_path": "LiesofP/Content/Paks/~mods",
+      "install_mode": "subfolder",
+      "game_root_markers": [
+        "LiesofP"
+      ],
+      "strip_prefixes": [
+        "~mods"
+      ],
+      "wrap_markers": [],
+      "steam_dir_names": [
+        "Lies of P"
+      ],
+      "load_order": "pak_prefix"
+    },
+    {
+      "id": "blackmythwukong",
+      "name": "Black Myth: Wukong",
+      "steam_appid": "2358720",
+      "nexus_domain": "blackmythwukong",
+      "mod_path": "b1/Content/Paks/~mods",
+      "install_mode": "subfolder",
+      "game_root_markers": [
+        "b1"
+      ],
+      "strip_prefixes": [
+        "~mods"
+      ],
+      "wrap_markers": [],
+      "steam_dir_names": [
+        "BlackMythWukong"
+      ],
+      "load_order": "pak_prefix"
+    },
+    {
+      "id": "monsterhunterrise",
+      "name": "Monster Hunter Rise",
+      "steam_appid": "1446780",
+      "nexus_domain": "monsterhunterrise",
+      "mod_path": "natives",
+      "install_mode": "root",
+      "game_root_markers": [
+        "natives",
+        "reframework"
+      ],
+      "strip_prefixes": [],
+      "wrap_markers": [],
+      "steam_dir_names": [
+        "MonsterHunterRise"
+      ]
     }
   ]
 }

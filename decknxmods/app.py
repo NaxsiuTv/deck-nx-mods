@@ -60,6 +60,15 @@ class App:
                                              lambda: self._on_task_event(kind, task)))
         self._nxm_poll = 0.0
         self.errors = 0
+        self.queue_file = os.path.join(config.CONFIG_DIR, "queue.json")
+        if not headless:
+            try:
+                n = self.downloads.restore_queue(self.queue_file, self.games)
+            except Exception as e:  # noqa: BLE001
+                n = 0
+                log.warning("Could not restore the download queue: %s", e)
+            if n:
+                self.toast(f"Resuming {n} unfinished download(s) from last time", "info", 5)
 
         from .ui.screens import HomeScreen
         self.push(HomeScreen(self))
@@ -221,6 +230,16 @@ class App:
     def quit(self) -> None:
         self.running = False
 
+    def shutdown(self) -> None:
+        """Called once when the window closes: finish running installs, save everything still queued."""
+        try:
+            self.downloads.wait_for_installs()
+            n = self.downloads.save_queue(self.queue_file)
+            if n:
+                log.info("Saved %d unfinished task(s) for the next start", n)
+        except Exception as e:  # noqa: BLE001
+            log.warning("Could not save the download queue: %s", e)
+
     def _on_task_event(self, kind: str, task) -> None:
         if kind == "choose":
             from .ui.extra import FomodScreen, VariantScreen
@@ -334,6 +353,7 @@ class App:
             self._nxm_poll -= dt
             if self._nxm_poll <= 0:
                 self._nxm_poll = 1.0
+                self.downloads.prune_finished()
                 for url in nxm.drain():
                     self.handle_nxm(url)
             for s in self.stack:
@@ -489,6 +509,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         app.run()
     finally:
+        app.shutdown()
         app.pg.quit()
     return 0
 

@@ -65,7 +65,8 @@ command -v update-desktop-database >/dev/null && update-desktop-database "$APPS_
 command -v xdg-mime >/dev/null && xdg-mime default decknxmods.desktop x-scheme-handler/nxm >/dev/null 2>&1 || true
 
 # --- Nexus Mods API key: the only thing we ask for -------------------------------------------
-# Pasted text is not echoed and is passed on stdin (never on a command line). Pressing Enter
+# The pasted key is shown (trimmed, with a preview and its length) so you can see that the paste worked;
+# it is passed on stdin, never on a command line. Pressing Enter
 # keeps the key that is already saved. Other settings in settings.json are left untouched.
 have_key=0
 [[ -f "$SETTINGS" ]] && grep -Eq '"api_key"[[:space:]]*:[[:space:]]*"[^"]{8,}"' "$SETTINGS" && have_key=1
@@ -79,8 +80,17 @@ if [[ -z "$API_KEY" && $ASSUME_YES -eq 0 && -t 0 ]]; then
   else
     echo "Press Enter to skip; you can also paste it later in the app (Settings > Account & API)."
   fi
-  read -r -s -p "API key: " API_KEY || API_KEY=""
-  echo
+  while true; do
+    read -r -p "API key: " API_KEY || API_KEY=""
+    API_KEY="${API_KEY//[[:space:]]/}"                     # trim spaces, tabs and stray line breaks
+    [[ -z "$API_KEY" ]] && break
+    n=${#API_KEY}
+    if (( n >= 20 )); then
+      echo "  Received $n characters: ${API_KEY:0:4}...${API_KEY: -4}"
+      break
+    fi
+    echo "  That is only $n character(s) - Nexus API keys are much longer. Paste it again, or press Enter to skip."
+  done
 fi
 if [[ -n "$API_KEY" ]]; then
   if printf '%s' "$API_KEY" | "$BIN" --set-api-key; then

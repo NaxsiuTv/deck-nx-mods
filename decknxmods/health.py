@@ -21,27 +21,60 @@ class Issue:
     data: dict = field(default_factory=dict)
 
 
+def _file_keys(m: InstalledMod, mp: str, n: int) -> set[str]:
+    keys = set()
+    for f in m.files:
+        parts = f.split("/")
+        if mp and f.startswith(mp + "/") and len(parts) > n + 1:
+            k = "/".join(parts[n + 1:])              # path inside the mod folder
+        elif mp and f.startswith(mp + "/") and len(parts) == n + 1:
+            k = ORDER_PREFIX.sub("", parts[n])       # loose file in the mods folder
+        else:
+            k = f                                    # game-root file or loose file
+        keys.add(k.lower())
+    return keys
+
+
 def conflicts(manager: ModManager, game: GameProfile) -> dict[str, list[str]]:
     """Files / scripts shipped by more than one enabled mod -> {key: [mod names in load order]}."""
     mp = game.mod_path.strip("/")
-    n = len(mp.split("/"))
+    n = len(mp.split("/")) if mp else 0
     seen: dict[str, list[str]] = {}
     for m in manager.list(game):
         if not m.enabled:
             continue
-        keys = set()
-        for f in m.files:
-            parts = f.split("/")
-            if f.startswith(mp + "/") and len(parts) > n + 1:
-                k = "/".join(parts[n + 1:])          # path inside the mod folder
-            elif f.startswith(mp + "/") and len(parts) == n + 1:
-                k = ORDER_PREFIX.sub("", parts[n])   # loose file in the mods folder
-            else:
-                k = f                                # game-root file or loose file
-            keys.add(k.lower())
-        for k in keys:
+        for k in _file_keys(m, mp, n):
             seen.setdefault(k, []).append(m.name)
     return {k: v for k, v in seen.items() if len(v) > 1}
+
+
+def conflict_index(manager: ModManager, game: GameProfile) -> dict[str, dict]:
+    """Per mod key: {"files": n shared files, "with": [other mod names], "wins": n, "loses": n}.
+
+    Used by the Load Order tab to flag the mods that take part in conflicts. Which side wins depends on the
+    game's load order mode: .pak mods load later = wins, Witcher 3 priorities: higher in the list = wins.
+    """
+    mp = game.mod_path.strip("/")
+    n = len(mp.split("/")) if mp else 0
+    mods = [m for m in manager.list(game) if m.enabled]
+    owners: dict[str, list[int]] = {}
+    for i, m in enumerate(mods):
+        for k in _file_keys(m, mp, n):
+            owners.setdefault(k, []).append(i)
+    first_wins = game.load_order == "witcher3"
+    out: dict[str, dict] = {}
+    for idxs in owners.values():
+        if len(idxs) < 2:
+            continue
+        winner = idxs[0] if first_wins else idxs[-1]
+        for i in idxs:
+            e = out.setdefault(mods[i].key, {"files": 0, "with": [], "wins": 0, "loses": 0})
+            e["files"] += 1
+            e["wins" if i == winner else "loses"] += 1
+            for j in idxs:
+                if j != i and mods[j].name not in e["with"]:
+                    e["with"].append(mods[j].name)
+    return out
 
 
 def _writable_problems(path: str, limit: int = 200) -> list[str]:
@@ -237,6 +270,29 @@ def apply_fix(manager: ModManager, game: GameProfile, issue: Issue) -> str:
     if fx == "restore_vanilla":
         return f"Restored {manager.restore_mods(game)} mod(s)"
     return ""
+
+
+def manual_issues(issues: list[Issue]) -> list[Issue]:
+    """Issues Fix all cannot repair on its own (conflicts, missing requirements, ...)."""
+    return [i for i in issues if not i.fix and i.severity in ("error", "warn")]
+
+
+def describe_manual(issues: list[Issue]) -> str:
+    """One sentence about what still needs the user's attention after (or instead of) Fix all."""
+    rest = manual_issues(issues)
+    if not rest:
+        return ""
+    nconf = sum(1 for i in rest if i.id.startswith("conflict:"))
+    nreq = sum(1 for i in rest if i.id.startswith("req:"))
+    other = len(rest) - nconf - nreq
+    bits = []
+    if nconf:
+        bits.append(f"{nconf} file conflict(s) - mark them in Load Order and move or disable a mod")
+    if nreq:
+        bits.append(f"{nreq} missing requirement(s) - open each one and install it")
+    if other:
+        bits.append(f"{other} other problem(s) that need a manual look")
+    return "Needs your attention: " + "; ".join(bits) + "."
 
 
 def fix_all(manager: ModManager, game: GameProfile, issues: list[Issue]) -> list[str]:

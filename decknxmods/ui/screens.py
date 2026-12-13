@@ -67,13 +67,14 @@ class ScrollGrid:
 
     def __init__(self, cols: int, cell_h: int, gap: int, view_h: int):
         self.cols, self.cell_h, self.gap, self.view_h = cols, cell_h, gap, view_h
+        self.pad = 0                     # fixed content above the first row (Browse page headers)
         self.sel = 0
         self.scroll = 0.0
         self.target = 0.0
 
     def content_h(self, count: int) -> float:
         rows = (count + self.cols - 1) // self.cols
-        return max(0, rows * (self.cell_h + self.gap) - self.gap)
+        return self.pad + max(0, rows * (self.cell_h + self.gap) - self.gap)
 
     def move(self, action: str, count: int) -> bool:
         """Returns False when the move would leave the grid upwards (focus goes elsewhere)."""
@@ -106,8 +107,10 @@ class ScrollGrid:
 
     def ensure_visible(self) -> None:
         row = self.sel // self.cols
-        top = row * (self.cell_h + self.gap)
-        if top < self.target:
+        top = self.pad + row * (self.cell_h + self.gap)
+        if row == 0 and self.pad:
+            self.target = 0.0 if top + self.cell_h <= self.view_h else top + self.cell_h - self.view_h
+        elif top < self.target:
             self.target = top
         elif top + self.cell_h > self.target + self.view_h:
             self.target = top + self.cell_h - self.view_h
@@ -186,17 +189,43 @@ class HomeScreen(Screen):
         elif a == inp.START:
             self.app.push(MenuDialog(self.app, APP_NAME, [
                 ("Settings", self.open_settings),
-                ("Add a game", lambda: self.app.push(GameFormScreen(self.app, None))),
+                ("Add a game", self.add_game),
                 ("Downloads and installs", self.open_downloads),
                 ("Exit", self.app.quit),
             ]))
         elif a == inp.B:
-            confirm(self.app, "Exit DeckNxMods?", "You will return to Steam.", self.app.quit, yes="Exit",
+            n = self.app.downloads.active_count()
+            extra = (f"\n\n{n} unfinished download(s) will be saved and continue next time you open the app."
+                     if n else "")
+            confirm(self.app, "Exit DeckNxMods?", "You will return to Steam." + extra, self.app.quit, yes="Exit",
                     no="Stay")
+
+    def add_game(self) -> None:
+        """Pick a game from the built-in catalog (no typing) or create a custom profile."""
+        from ..games import catalog_games
+        shown = {g.id for g in self.app.games}
+        todo = [g for g in catalog_games() if g.id not in shown]
+
+        def pick_catalog():
+            def add(g):
+                g.catalog = False
+                save_user_game(g)
+                self.app.reload_games()
+                self.app.toast(f"Added {g.name}", "ok")
+            items = [(g.name, (lambda g=g: add(g))) for g in sorted(todo, key=lambda g: g.name.lower())]
+            self.app.push(MenuDialog(self.app, "Game catalog", items, width=720,
+                                     message="Games you have installed in Steam appear automatically. "
+                                             "Pick one here to add it anyway."))
+
+        items = []
+        if todo:
+            items.append((f"Pick from the game catalog ({len(todo)})", pick_catalog))
+        items.append(("Custom game (enter the details)", lambda: self.app.push(GameFormScreen(self.app, None))))
+        self.app.push(MenuDialog(self.app, "Add a game", items, width=640))
 
     def open(self, i: int) -> None:
         if i >= len(self.app.games):
-            self.app.push(GameFormScreen(self.app, None))
+            self.add_game()
             return
         from .gamescreen import GameScreen
         self.app.push(GameScreen(self.app, self.app.games[i]))
@@ -216,20 +245,20 @@ class HomeScreen(Screen):
             who += " (Premium)" if s.nexus_premium and s.nexus_user else " (Free)" if s.nexus_user else ""
         else:
             who = "No API key - open Settings"
-        self.draw_header(surf, APP_NAME, "Nexus Mods manager for Steam Deck", back_label="Exit")
-        # touch shortcuts in the header
-        sb = pygame.Rect(W - 28 - 150, (HEADER_H - gfx.BTN_H) // 2, 150, gfx.BTN_H)
-        _small_button(self, surf, sb, "Settings", self.open_settings, primary=True)
+        self.draw_header(surf, APP_NAME, back_label="Exit")
+        # compact touch shortcuts in the header
+        sb = pygame.Rect(W - 24 - 124, (HEADER_H - gfx.BTN_H) // 2, 124, gfx.BTN_H)
+        _small_button(self, surf, sb, "Settings", self.open_settings, primary=True, size=17)
         n_act = self.app.downloads.active_count()
-        db = pygame.Rect(sb.x - 12 - 190, sb.y, 190, gfx.BTN_H)
-        _small_button(self, surf, db, f"Downloads ({n_act})" if n_act else "Downloads", self.open_downloads)
+        label = f"Downloads ({n_act})" if n_act else "Downloads"
+        db = pygame.Rect(sb.x - 10 - (gfx.text_size(label, 17, True)[0] + 36), sb.y,
+                         gfx.text_size(label, 17, True)[0] + 36, gfx.BTN_H)
+        _small_button(self, surf, db, label, self.open_downloads, size=17)
 
-        top = CONTENT_TOP + 22
-        gfx.section_title(surf, "Your games", (40, top), 26)
-        gfx.text(surf, f"{len(self.app.games)} profiles  |  Steam libraries: "
-                       f"{len(steam.library_steamapps(s.extra_library_paths))}  |  {who}",
-                 (40, top + 38), 16, gfx.DIM, max_w=W - 80)
-        area = pygame.Rect(40, top + 76, W - 96, CONTENT_BOTTOM - top - 88)
+        top = CONTENT_TOP + 14
+        gfx.section_title(surf, "Your games", (40, top), 24)
+        gfx.text(surf, who, (W - 56, top + 4), 16, gfx.DIM, anchor="topright", max_w=W - 400)
+        area = pygame.Rect(40, top + 44, W - 96, CONTENT_BOTTOM - top - 52)
         cw = (area.w - (self.COLS - 1) * 24) // self.COLS
         ch = self.grid.cell_h
         self.grid.view_h = area.h
@@ -292,7 +321,9 @@ CATEGORY_LABELS = {"MAIN": "Main file", "OPTIONAL": "Optional", "UPDATE": "Updat
 
 class ModDetailScreen(Screen):
     ORDER = ("gal", "dl", "sel", "page")
-    TABS = ("Description", "Bugs")
+    TABS = ("Description", "Posts", "Bugs")
+    SECTION_LINKS = (("Files", "files"), ("Images", "images"), ("Videos", "videos"), ("Stats", "stats"),
+                     ("Logs", "logs"))
 
     def __init__(self, app, game: GameProfile, mod: dict):
         super().__init__(app)
@@ -304,7 +335,7 @@ class ModDetailScreen(Screen):
         self.files_loading = True
         self.error = ""
         self.focus = "dl"      # gal | dl | sel | page | desc
-        self.tab = 0           # 0 = Description, 1 = Bugs
+        self.tab = 0           # 0 = Description, 1 = Posts, 2 = Bugs
         self.gal_i = 0
         self.file_id = 0       # chosen file
         self.desc_scroll = 0.0
@@ -394,7 +425,10 @@ class ModDetailScreen(Screen):
         self.app.open_url(f"https://www.nexusmods.com/{self.game.nexus_domain}/mods/{self.mod['mod_id']}?tab=files")
 
     def open_bugs_page(self) -> None:
-        self.app.open_url(f"https://www.nexusmods.com/{self.game.nexus_domain}/mods/{self.mod['mod_id']}?tab=bugs")
+        self.open_section("bugs")
+
+    def open_section(self, tab: str) -> None:
+        self.app.open_url(f"https://www.nexusmods.com/{self.game.nexus_domain}/mods/{self.mod['mod_id']}?tab={tab}")
 
     @property
     def gallery(self) -> list[str]:
@@ -459,7 +493,7 @@ class ModDetailScreen(Screen):
         left = pygame.Rect(32, CONTENT_TOP + 16, 500, CONTENT_BOTTOM - CONTENT_TOP - 28)
 
         # --- gallery (tap the picture for full screen)
-        img_r = pygame.Rect(left.x, left.y, left.w, 230)
+        img_r = pygame.Rect(left.x, left.y, left.w, 196)
         urls = self.gallery
         self.gal_i = min(self.gal_i, max(0, len(urls) - 1))
         src = urls[self.gal_i] if urls else (m.get("picture") or m.get("thumbnail"))
@@ -480,12 +514,14 @@ class ModDetailScreen(Screen):
                 cx, cy = r.center
                 gfx.polygon(surf, gfx.TEXT, [(cx - 6 * d, cy - 11), (cx - 6 * d, cy + 11), (cx + 8 * d, cy)])
                 self.add_hit(r.inflate(10, 30), (lambda dd=d: self.gal_step(dd)))
-            tag = f"{self.gal_i + 1} / {len(urls)}"
+            tag = f"{self.gal_i + 1}/{len(urls)}"
             tw = gfx.text_size(tag, 14, True)[0] + 20
             chip = pygame.Rect(img_r.right - tw - 10, img_r.bottom - 34, tw, 24)
             gfx.alpha_fill(surf, (0, 0, 0), chip, 170, 12)
             gfx.text(surf, tag, chip.center, 14, gfx.TEXT, bold=True, anchor="center")
         y = img_r.bottom + 8
+        if len(urls) > 1:
+            y = self._draw_thumbs(surf, pygame.Rect(left.x, y, left.w, 60), urls) + 8
         found = self.app.mods.find(self.game, m["mod_id"])
         if found:
             inst = found[0]
@@ -552,8 +588,8 @@ class ModDetailScreen(Screen):
             self.add_hit(tr, (lambda k=i: (setattr(self, "tab", k), setattr(self, "desc_scroll", 0.0))))
             tx = tr.right + 10
         inner = pygame.Rect(right.x + 22, right.y + 124, right.w - 44, right.h - 138)
-        if self.tab == 1:
-            self._draw_bugs(surf, inner)
+        if self.tab in (1, 2):
+            self._draw_bugs(surf, inner, "posts" if self.tab == 1 else "bugs")
             self.add_hit(right, lambda: setattr(self, "focus", "desc"))
             return
         if self.desc_lines is None and not self.loading:
@@ -579,16 +615,49 @@ class ModDetailScreen(Screen):
             gfx.scrollbar(surf, right, self.desc_scroll, total, inner.h, gap=6)
         self.add_hit(right, lambda: setattr(self, "focus", "desc"))
 
-    def _draw_bugs(self, surf, inner) -> None:
-        """Nexus does not expose mod bug reports through its public API, so link to the site instead."""
-        lines = gfx.wrap("Bug reports of a mod are only published on its Nexus Mods page - the public API does "
-                         "not provide them. Open the Bugs tab there to judge how stable this mod is before "
-                         "you download it. (Collections do show their bug reports inside the app.)", 18, inner.w)
+    def _draw_thumbs(self, surf, strip, urls) -> int:
+        """Row of small previews under the main picture; the active one has a magenta frame."""
+        tw, th, gap = 96, 54, 8
+        per = max(1, (strip.w + gap) // (tw + gap))
+        first = max(0, min(self.gal_i - per // 2, len(urls) - per))
+        clip = gfx.get_clip(surf)
+        gfx.set_clip(surf, strip.inflate(4, 4))
+        for k in range(first, min(len(urls), first + per)):
+            r = pygame.Rect(strip.x + (k - first) * (tw + gap), strip.y + 3, tw, th)
+            img = self.app.images.get(urls[k], r.size)
+            if img:
+                gfx.blit(surf, gfx.rounded_image(img, 8), r.topleft)
+            else:
+                gfx.rrect(surf, gfx.BG2, r, 8)
+            if k == self.gal_i:
+                gfx.rrect(surf, gfx.ACCENT, r.inflate(6, 6), 10, width=3)
+            else:
+                gfx.alpha_fill(surf, (0, 0, 0), r, 90, 8)
+            self.add_hit(r, (lambda kk=k: setattr(self, "gal_i", kk)))
+        gfx.set_clip(surf, clip)
+        return strip.y + th + 6
+
+    def _draw_bugs(self, surf, inner, kind: str = "bugs") -> None:
+        """Nexus does not expose a mod's posts or bug reports through its public API, so link to the site."""
+        what = {"posts": ("Posts", "The posts (comments) of a mod"), "bugs": ("Bugs", "Bug reports of a mod")}[kind]
+        lines = gfx.wrap(f"{what[1]} are only published on its Nexus Mods page - the public API does not provide "
+                         f"them. Open the {what[0]} tab there to read what other players say before you download "
+                         "it. (Collections do show their bug reports inside the app.)", 18, inner.w)
         for i, ln in enumerate(lines):
             gfx.text(surf, ln, (inner.x, inner.y + i * 26), 18, gfx.DIM)
-        b = pygame.Rect(inner.x, inner.y + len(lines) * 26 + 20, min(inner.w, 420), gfx.BTN_H + 4)
-        gfx.button(surf, b, "Open bug reports on Nexus Mods", self.t, primary=True, size=19)
-        self.add_hit(b, self.open_bugs_page)
+        y = inner.y + len(lines) * 26 + 20
+        b = pygame.Rect(inner.x, y, min(inner.w, 420), gfx.BTN_H + 4)
+        gfx.button(surf, b, f"Open {what[0].lower()} on Nexus Mods", self.t, primary=True, size=19)
+        self.add_hit(b, lambda: self.open_section(kind))
+        y = b.bottom + 26
+        gfx.text(surf, "OTHER SECTIONS OF THE MOD PAGE", (inner.x, y), 12, gfx.FAINT, bold=True)
+        x = inner.x
+        for label, tab in self.SECTION_LINKS:
+            w = gfx.text_size(label, 17, True)[0] + 36
+            r = pygame.Rect(x, y + 24, w, gfx.BTN_H)
+            gfx.button(surf, r, label, self.t, size=17)
+            self.add_hit(r, (lambda t=tab: self.open_section(t)))
+            x = r.right + 10
 
 
 # ======================================================================== downloads
@@ -747,7 +816,8 @@ class SettingsScreen(Screen):
                 dict(kind="button", label="API key", value=masked, button="Edit", fn=self.edit_key,
                      desc="Your personal Nexus Mods API key. It is stored only on this device."),
                 dict(kind="button", label="Paste API key from clipboard", button="Paste", fn=self.paste_key,
-                     desc="Copy the key in a browser first, then paste it here instead of typing it."),
+                     button2="Clear", fn2=self.clear_key,
+                     desc="Copy the key in a browser first, then paste it here. Clear removes the saved key."),
                 dict(kind="button", label="Load key from a file", button="Load", fn=self.load_key_file,
                      desc="Reads ~/nexus_apikey.txt or a *apikey*.txt file from ~/Downloads."),
                 dict(kind="button", label="Where do I find my key?", button="Open", fn=self.open_key_page,
@@ -945,6 +1015,13 @@ class SettingsScreen(Screen):
         self.app.push(KeyboardDialog(self.app, "Nexus Mods API key", self.app.settings.api_key, done,
                                      secret=True, placeholder="paste or type your key",
                                      help_text="Tip: use the Paste key, or Steam + X to open Steam's keyboard."))
+
+    def clear_key(self):
+        if not self.app.settings.api_key:
+            self.app.toast("There is no API key to clear", "info")
+            return
+        self.app.set_api_key("")
+        self.app.toast("API key cleared", "ok")
 
     def paste_key(self):
         key = read_clipboard().strip().split()
@@ -1167,6 +1244,11 @@ class SettingsScreen(Screen):
                 gfx.button(surf, bx, o["button"], self.t, primary=False, focused=False, size=18)
                 self.add_hit(bx.clip(area), (lambda oo=o, ii=i: (setattr(self, "opt", ii), setattr(self, "col", 1),
                                                                  self.activate(oo))))
+                if o.get("button2"):
+                    b2 = pygame.Rect(bx.x - 10 - 110, bx.y, 110, 48)
+                    gfx.button(surf, b2, o["button2"], self.t, size=18)
+                    self.add_hit(b2.clip(area), o["fn2"])
+                    bx = b2
             val = o.get("value")
             if val:
                 vx = (bx.x - 16) if bx else r.right - 24
@@ -1282,9 +1364,11 @@ class GameFormScreen(Screen):
 
     def save(self):
         d = self.data
-        if not d.get("name") or not d.get("nexus_domain") or not d.get("mod_path"):
-            message(self.app, "Missing fields", "Fill in at least the game name, Nexus domain and mods folder.")
+        if not d.get("name"):
+            message(self.app, "Missing name", "Type the game name - everything else has a sensible default.")
             return
+        d["nexus_domain"] = (d.get("nexus_domain") or "").strip() or slugify(d["name"]).replace("-", "")
+        d["mod_path"] = (d.get("mod_path") or "").strip() or "mods"
         if not d.get("id"):
             d["id"] = slugify(d["nexus_domain"] or d["name"])
             if any(g.id == d["id"] for g in self.app.games):

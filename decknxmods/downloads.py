@@ -136,8 +136,69 @@ class DownloadManager:
     def active_count(self) -> int:
         return sum(1 for t in self.tasks if t.active)
 
+    def finished_count(self) -> int:
+        return sum(1 for t in self.tasks if not t.active)
+
     def clear_finished(self) -> None:
-        self.tasks = [t for t in self.tasks if t.active]
+        self.tasks = [t for t in self.tasks if t.active]          # one list rebuild: instant for any size
+
+    def prune_finished(self, max_age: float = 20.0, now: float | None = None) -> int:
+        """Drop successfully finished tasks a few seconds after they are done (errors stay until cleared)."""
+        now = time.time() if now is None else now
+        keep = [t for t in self.tasks if not (t.state == "done" and now - t.finished_at > max_age)]
+        n = len(self.tasks) - len(keep)
+        if n:
+            self.tasks = keep
+        return n
+
+    # --------------------------------------------------- persistence (quit / restart)
+    PERSIST_FIELDS = ("name", "mod_id", "file_id", "file_name", "version", "thumbnail", "nxm_key", "nxm_expires",
+                      "local_path", "size", "collection", "unattended", "fomod_choices")
+
+    def save_queue(self, path: str) -> int:
+        """Write every unfinished task so the next start can carry on. Returns how many were saved."""
+        from . import config
+        rows = []
+        for t in self.tasks:
+            if t.state in ("queued", "downloading", "waiting", "installing", "choose") and not t.cancel.is_set():
+                d = {k: getattr(t, k) for k in self.PERSIST_FIELDS}
+                d["game"] = t.game.id
+                d["replace_keys"] = list(t.replace_keys)
+                if t.state in ("waiting", "installing") and t.path and os.path.isfile(t.path):
+                    d["local_path"] = t.path                    # the archive is already on disk
+                rows.append(d)
+        if rows or os.path.exists(path):
+            config.atomic_write_json(path, {"tasks": rows})
+        return len(rows)
+
+    def restore_queue(self, path: str, games: list) -> int:
+        from . import config
+        data = config.read_json(path, {})
+        by_id = {g.id: g for g in games}
+        n = 0
+        for d in (data.get("tasks") or []):
+            g = by_id.get(d.get("game"))
+            if not g:
+                continue
+            kw = {k: d[k] for k in self.PERSIST_FIELDS if k in d}
+            if kw.get("local_path") and not os.path.isfile(kw["local_path"]):
+                kw["local_path"] = ""
+            self.submit(Task(game=g, replace_keys=tuple(d.get("replace_keys") or ()), **kw))
+            n += 1
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        return n
+
+    def wait_for_installs(self, timeout: float = 90.0) -> bool:
+        """On exit: let archives that are being unpacked right now finish (never leave a half-installed mod)."""
+        end = time.time() + timeout
+        while time.time() < end:
+            if not any(t.state == "installing" for t in self.tasks):
+                return True
+            time.sleep(0.25)
+        return False
 
     def provide_choice(self, task: Task, selection) -> None:
         task.choice = selection
