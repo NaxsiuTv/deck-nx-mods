@@ -44,6 +44,28 @@ def newer_version(a: str, b: str) -> bool:
     return ka + (0,) * (n - len(ka)) > kb + (0,) * (n - len(kb))
 
 
+def parse_version(v: str) -> tuple[tuple[int, ...], bool]:
+    """'v0.5.12' -> ((0, 5, 12), False); '0.6.0-rc1' -> ((0, 6, 0), True) (a pre-release). Garbage -> ((), False)."""
+    m = re.match(r"^\s*[vV]?(\d+(?:\.\d+)*)(.*)$", v or "")
+    if not m:
+        return (), False
+    nums = tuple(int(p) for p in m.group(1).split("."))
+    return nums, bool(re.match(r"^[-+_.]?(?:a|b|rc|alpha|beta|pre|dev|preview)", m.group(2), re.I))
+
+
+def is_newer_release(remote: str, installed: str) -> bool:
+    """Semantic comparison for DeckNxMods releases: 0.5.12 > 0.5.9 and 0.10.0 > 0.9.0; equal / older / unparseable /
+    pre-release of the same number are NOT newer."""
+    (a, a_pre), (b, b_pre) = parse_version(remote), parse_version(installed)
+    if not a or not b:
+        return False
+    n = max(len(a), len(b))
+    a, b = a + (0,) * (n - len(a)), b + (0,) * (n - len(b))
+    if a != b:
+        return a > b
+    return b_pre and not a_pre                                   # 1.0.0 is newer than an installed 1.0.0-rc1
+
+
 def find_update(mod: InstalledMod, files: list[dict]) -> UpdateInfo | None:
     """Compare an installed mod with the file list of its Nexus page."""
     cands = [f for f in files if f["category"] in ("MAIN", "UPDATE")] or \
@@ -74,10 +96,10 @@ def _headers(token: str = "") -> dict:
     return h
 
 
-def check_app_update(repo: str, token: str = "") -> dict:
+def check_app_update(repo: str, token: str = "", timeout: float = 15) -> dict:
     """Returns {"latest": "0.3.0", "newer": bool, "url": ..., "asset": {...}|None, "notes": str}."""
     try:
-        r = requests.get(f"https://api.github.com/repos/{repo}/releases/latest", headers=_headers(token), timeout=15)
+        r = requests.get(f"https://api.github.com/repos/{repo}/releases/latest", headers=_headers(token), timeout=timeout)
     except requests.RequestException as e:
         raise RuntimeError(f"Network error: {e}") from e
     if r.status_code == 404:
@@ -89,7 +111,7 @@ def check_app_update(repo: str, token: str = "") -> dict:
     tag = (data.get("tag_name") or "").lstrip("vV")
     asset = next((a for a in data.get("assets", []) if a.get("name", "").endswith(".tar.gz")), None)
     sha = next((a for a in data.get("assets", []) if asset and a.get("name") == asset["name"] + ".sha256"), None)
-    return {"latest": tag, "newer": newer_version(tag, __version__), "url": data.get("html_url", ""),
+    return {"latest": tag, "newer": is_newer_release(tag, __version__), "url": data.get("html_url", ""),
             "asset": asset, "sha_asset": sha, "notes": (data.get("body") or "").strip()[:600]}
 
 

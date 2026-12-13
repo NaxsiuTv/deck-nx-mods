@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import glob
+import math
 import os
 import threading
 import time
@@ -143,6 +144,8 @@ class HomeScreen(Screen):
 
     def __init__(self, app):
         super().__init__(app)
+        self.hdr_focus = False
+        self.update_rect = None
         self.grid = ScrollGrid(self.COLS, 292, 24, CONTENT_BOTTOM - CONTENT_TOP - 130)
         self.detected: dict[str, str | None] = {}
         self.counts: dict[str, int] = {}
@@ -177,7 +180,13 @@ class HomeScreen(Screen):
     def count(self) -> int:
         return len(self.app.games) + 1  # + "add game" tile
 
+    def update_label(self) -> str:
+        v = str((self.app.update_info or {}).get("latest", "")).lstrip("vV")
+        return f"Update v{v}"
+
     def hints(self):
+        if self.hdr_focus:
+            return [("A", self.update_label()), ("Y", "Settings"), ("B", "Back to games")]
         return [("A", "Open"), ("Y", "Settings"), ("X", "Game options"), ("VIEW", "Downloads"), ("B", "Exit")]
 
     def open_settings(self) -> None:
@@ -187,8 +196,22 @@ class HomeScreen(Screen):
         self.app.push(DownloadsScreen(self.app))
 
     def handle_action(self, a: str) -> None:
+        if self.hdr_focus and not self.app.update_available:
+            self.hdr_focus = False
+            return                                           # the button went away: swallow this press
+        if self.hdr_focus:                                   # the Update button in the header has the focus
+            if a == inp.A:
+                self.app.confirm_update()
+            elif a in (inp.DOWN, inp.B):
+                self.hdr_focus = False
+                if a == inp.B:
+                    return
+            elif a == inp.Y:
+                self.open_settings()
+            return
         if a in inp.DIRS:
-            self.grid.move(a, self.count)
+            if not self.grid.move(a, self.count) and a == inp.UP and self.app.update_available:
+                self.hdr_focus = True                        # up from the first row reaches the Update button
         elif a == inp.A:
             self.open(self.grid.sel)
         elif a == inp.X:
@@ -201,7 +224,8 @@ class HomeScreen(Screen):
         elif a == inp.SELECT:
             self.open_downloads()
         elif a == inp.START:
-            self.app.push(MenuDialog(self.app, APP_NAME, [
+            self.app.push(MenuDialog(self.app, APP_NAME, ([(self.update_label(), self.app.confirm_update)]
+                                                           if self.app.update_available else []) + [
                 ("Settings", self.open_settings),
                 ("Add a game", self.add_game),
                 ("Downloads and installs", self.open_downloads),
@@ -273,13 +297,20 @@ class HomeScreen(Screen):
         db = pygame.Rect(sb.x - 10 - (gfx.text_size(label, 17, True)[0] + 36), sb.y,
                          gfx.text_size(label, 17, True)[0] + 36, gfx.BTN_H)
         _small_button(self, surf, db, label, self.open_downloads, size=17)
-        if self.app.update_available:                       # discreet: only when a newer release exists
-            ub = pygame.Rect(db.x - 10 - 190, sb.y, 190, gfx.BTN_H)
+        self.update_rect = None
+        if self.app.update_available:                       # only when a newer release exists
+            mark = gfx.brand_image("wordmark.png", HEADER_H - 14)
+            ux = 16 + 118 + 20 + (mark.get_width() if mark else 200) + 20      # right of the brand wordmark
+            label = self.update_label()
+            ub = pygame.Rect(ux, sb.y, gfx.text_size(label, 18, True)[0] + 44, gfx.BTN_H)
+            self.update_rect = ub
+            pulse = 0.5 + 0.5 * math.sin(self.t * 3)
             gfx.rrect(surf, gfx.ACCENT_DIM, ub, 12)
-            gfx.rrect(surf, gfx.ACCENT, ub, 12, width=2)
-            gfx.text(surf, f"Update v{self.app.update_info['latest']}", ub.center, 17, (255, 255, 255), bold=True,
-                     anchor="center")
-            self.add_hit(ub, self.app.confirm_update)
+            gfx.rrect(surf, gfx.ACCENT, ub, 12, width=2 + (1 if self.hdr_focus else 0))
+            gfx.text(surf, label, ub.center, 18, (255, 255, 255), bold=True, anchor="center")
+            if self.hdr_focus:
+                gfx.focus_ring(surf, ub, self.t)
+            self.add_hit(ub.inflate(8, 8), self.app.confirm_update)
 
         top = CONTENT_TOP + 14
         gfx.section_title(surf, "Your games", (40, top), 24)

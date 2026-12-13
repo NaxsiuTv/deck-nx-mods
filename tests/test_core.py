@@ -2509,3 +2509,139 @@ def test_home_header_draws_wordmark_and_icon_loads(monkeypatch):
     img = gfx.brand_image("wordmark.png", gfx.HEADER_H - 14)
     assert img is not None and img.get_height() <= gfx.HEADER_H - 14 and img.get_width() > img.get_height() * 3
     assert gfx.brand_image("nope.png", 40) is None                            # missing file: cosmetic, no crash
+
+
+# ------------------------------------------------------------------ startup update check + header button
+def test_release_version_comparison():
+    from decknxmods.updates import is_newer_release as n, parse_version
+    assert n("v0.5.13", "0.5.12") and n("0.10.0", "0.9.9") and n("1.0", "0.99.99") and n("0.5.12.1", "0.5.12")
+    assert not n("0.5.12", "0.5.12") and not n("v0.5.12", "0.5.12") and not n("0.5.12.0", "0.5.12")   # equal
+    assert not n("0.5.11", "0.5.12") and not n("0.4.99", "0.5.0")                                       # older
+    assert n("0.6.0-rc1", "0.5.12")                                                                     # newer number
+    assert not n("0.5.12-rc1", "0.5.12") and n("0.5.12", "0.5.12-rc1")                                  # pre-release rules
+    assert not n("", "0.5.12") and not n("latest", "0.5.12") and not n("0.5.13", "")                    # garbage: never newer
+    assert parse_version("v1.2.3") == ((1, 2, 3), False) and parse_version("x") == ((), False)
+
+
+class _FakeResp:
+    def __init__(self, status=200, data=None):
+        self.status_code, self._d = status, data or {}
+
+    def json(self):
+        return self._d
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+
+def test_app_update_check_newer_equal_and_uses_short_timeout(monkeypatch):
+    import requests
+    from decknxmods import __version__, updates
+    seen = {}
+
+    def fake_get(url, headers=None, timeout=None, **kw):
+        seen.update(url=url, timeout=timeout, headers=headers)
+        return _FakeResp(200, {"tag_name": "v99.0.0", "html_url": "https://github.com/x/y/releases/tag/v99.0.0",
+                               "assets": [], "body": "notes"})
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    info = updates.check_app_update("x/y", timeout=6)
+    assert info["newer"] is True and info["latest"] == "99.0.0" and seen["timeout"] == 6
+    assert seen["headers"]["User-Agent"].startswith("DeckNxMods/")
+    monkeypatch.setattr(requests, "get", lambda *a, **k: _FakeResp(200, {"tag_name": "v" + __version__, "assets": []}))
+    assert updates.check_app_update("x/y")["newer"] is False
+
+
+@pytest.mark.parametrize("failure", ["timeout", "connection", "ratelimit", "notfound"])
+def test_startup_update_check_fails_silently(monkeypatch, failure):
+    import requests
+    from types import SimpleNamespace
+    from decknxmods import updates
+    from decknxmods.app import App, STARTUP_UPDATE_TIMEOUT
+    assert STARTUP_UPDATE_TIMEOUT <= 8
+
+    def fake_get(*a, **k):
+        if failure == "timeout":
+            raise requests.Timeout("slow")
+        if failure == "connection":
+            raise requests.ConnectionError("offline")
+        return _FakeResp(403 if failure == "ratelimit" else 404)
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    with pytest.raises(RuntimeError):
+        updates.check_app_update("x/y", timeout=STARTUP_UPDATE_TIMEOUT)
+    from decknxmods.ui import screens
+    toasts, popups = [], []
+    app = SimpleNamespace(update_busy=False, update_state="", update_info=None, toast=lambda *a, **k: toasts.append(a),
+                          settings=SimpleNamespace(update_repo="x/y", github_token=""))
+    monkeypatch.setattr(screens, "run_async", lambda a, work, ok=None, err=None: _run_sync(work, ok, err))
+    monkeypatch.setattr("decknxmods.ui.base.message", lambda *a, **k: popups.append(a))
+    App.check_update(app, silent=True, timeout=STARTUP_UPDATE_TIMEOUT)
+    assert toasts == [] and popups == [] and app.update_info is None and app.update_state == ""
+    assert App.update_available.fget(app) is False
+
+
+def _run_sync(work, ok, err):
+    try:
+        res = work()
+    except Exception as e:  # noqa: BLE001
+        err and err(e)
+    else:
+        ok and ok(res)
+
+
+def test_update_button_visibility_label_and_gamepad(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    import pygame
+    from types import SimpleNamespace
+    from decknxmods.ui import gfx, screens
+    from decknxmods.ui import input as inp
+    pygame.init()
+    pygame.display.set_mode((1280, 800))
+    opened = []
+    app = SimpleNamespace(
+        update_info=None, games=[], settings=SimpleNamespace(api_key="", nexus_user="", nexus_premium=False,
+                                                              show_hints=True, extra_library_paths=[]),
+        downloads=SimpleNamespace(active_count=lambda: 0), status_line=lambda: "", stack=[],
+        confirm_update=lambda: opened.append("update"), push=lambda s: None, toast=lambda *a, **k: None)
+    app.update_available = False
+    home = screens.HomeScreen.__new__(screens.HomeScreen)
+    home.app, home.t, home.hits, home.hdr_focus, home.counts, home.detected = app, 0.0, [], False, {}, {}
+    home.grid = screens.ScrollGrid(3, 292, 24, 500)
+    home.add_hit = lambda r, fn: home.hits.append((r, fn))
+    home.draw_header = lambda *a, **k: None
+    surf = pygame.Surface((1280, 800))
+    home.draw(surf)
+    assert home.update_rect is None                                  # up to date / offline: no button
+    home.handle_action(inp.UP)
+    assert home.hdr_focus is False                                   # nothing to focus either
+    app.update_available = True
+    app.update_info = {"newer": True, "latest": "0.9.1"}
+    assert home.update_label() == "Update v0.9.1"
+    home.draw(surf)
+    assert home.update_rect is not None and home.update_rect.y < 100  # in the top bar
+    assert any(fn is app.confirm_update for _, fn in home.hits)       # touch / click
+    home.handle_action(inp.UP)                                        # gamepad: up from the first row
+    assert home.hdr_focus is True and home.hints()[0] == ("A", "Update v0.9.1")
+    home.handle_action(inp.A)
+    assert opened == ["update"]
+    home.handle_action(inp.DOWN)
+    assert home.hdr_focus is False
+    app.update_available = False
+    home.hdr_focus = True
+    home.handle_action(inp.A)                                         # button vanished meanwhile: no phantom action
+    assert opened == ["update"] and home.hdr_focus is False
+
+
+def test_confirm_update_opens_release_page_when_not_installed(monkeypatch):
+    from types import SimpleNamespace
+    from decknxmods import selfupdate
+    from decknxmods.app import App
+    monkeypatch.setattr(selfupdate, "app_dir", lambda: None)
+    urls = []
+    app = SimpleNamespace(update_info={"newer": True, "latest": "9.9.9", "url": "https://github.com/x/y/releases/tag/v9.9.9"},
+                          toast=lambda *a, **k: None, open_url=urls.append,
+                          settings=SimpleNamespace(update_repo="x/y"))
+    App.confirm_update(app)
+    assert urls == ["https://github.com/x/y/releases/tag/v9.9.9"]

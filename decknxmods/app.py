@@ -12,6 +12,9 @@ import traceback
 from . import APP_NAME, __version__, config, log, nxm
 
 
+STARTUP_UPDATE_TIMEOUT = 6      # seconds: the launch-time release check gives up quickly and stays silent
+
+
 class App:
     def __init__(self, windowed: bool = False, headless: bool = False):
         import pygame
@@ -79,7 +82,7 @@ class App:
         self._startup_validate()
         self._refresh_nexus_games()
         if not headless:
-            self.check_update(silent=True)
+            self.check_update(silent=True, timeout=STARTUP_UPDATE_TIMEOUT)
 
     # ----------------------------------------------------------------- display
     def _open_display(self, windowed: bool, headless: bool) -> None:
@@ -205,7 +208,7 @@ class App:
     def update_available(self) -> bool:
         return bool(self.update_info and self.update_info.get("newer"))
 
-    def check_update(self, silent: bool = False) -> None:
+    def check_update(self, silent: bool = False, timeout: float = 15) -> None:
         from . import updates
         from .ui.screens import run_async
         if self.update_busy:
@@ -225,19 +228,19 @@ class App:
             if not silent:
                 self.toast(f"Update check failed: {e}", "warn", 5)
 
-        run_async(self, lambda: updates.check_app_update(s.update_repo, s.github_token), ok, err)
+        run_async(self, lambda: updates.check_app_update(s.update_repo, s.github_token, timeout), ok, err)
 
     def confirm_update(self) -> None:
         """Ask, then download + verify + install the latest release and restart into it."""
         from . import selfupdate
-        from .ui.base import confirm, message
+        from .ui.base import confirm
         info = self.update_info
         if not info or not info.get("newer"):
             self.toast("DeckNxMods is already up to date", "ok")
             return
-        if not selfupdate.app_dir():
-            message(self, "Not available", "Update & Restart works in the installed SteamOS build. Download the new "
-                                           f"package from {info.get('url') or 'the releases page'}.")
+        if not selfupdate.app_dir():                       # not the installed build: open the release page instead
+            url = info.get("url") or f"https://github.com/{self.settings.update_repo}/releases/latest"
+            self.open_url(url)
             return
         active = self.downloads.active_count()
         confirm(self, f"Update to {info['latest']}?",
