@@ -6,7 +6,7 @@ import shutil
 import stat
 from dataclasses import dataclass, field
 
-from . import log
+from . import layout, log
 from .games import GameProfile
 from .modmanager import ORDER_PREFIX, InstalledMod, ModManager, _prune_empty_dirs
 
@@ -104,6 +104,7 @@ def scan(manager: ModManager, game: GameProfile) -> list[Issue]:
                             "Install the game in Steam, check the AppID or set the path in the game profile."))
         return issues
     md = os.path.join(root, *game.mod_path.strip("/").split("/"))
+    layout.reconcile_tracked(manager, game, root)        # tracked paths follow files that were flattened / renamed
     mods = manager.list(game)
     if manager.is_vanilla(game):
         issues.append(Issue("vanilla", "info", "Vanilla mode is active",
@@ -112,8 +113,13 @@ def scan(manager: ModManager, game: GameProfile) -> list[Issue]:
         issues.append(Issue("mods_dir", "warn", "Mods folder missing",
                             md, fix="make_mods_dir", data={"path": md}))
     else:
-        nested = _nested_dir(md, game)
-        if nested:
+        problems = layout.find_problems(game, root)
+        nested = _nested_dir(md, game) if not layout.applies(game) else None
+        if problems:
+            issues.append(Issue("nested", "warn", f"Nested or wrapped mod folders ({len(problems)})",
+                                "\n".join(problems[:3]) + "\nThe game will not load mods in these places.",
+                                fix="flatten", data={"path": md, "root": root}))
+        elif nested:
             issues.append(Issue("nested", "warn", "Nested mods folder",
                                 f"{nested}\nFiles inside it will not be loaded by the game.", fix="flatten",
                                 data={"path": nested}))
@@ -192,21 +198,27 @@ def _rule_issues(manager: ModManager, game: GameProfile, mods) -> list[Issue]:
 
 
 def _count_unmanaged(manager, game, root, md, mods) -> int:
+    """Same rule as ModManager.scan_unmanaged, so the issue never promises mods that "Add" cannot adopt."""
     if not os.path.isdir(md):
         return 0
-    managed = {f for m in mods for f in m.files}
-    units = set()
-    for dirpath, dirs, files in os.walk(md):
-        dirs[:] = [d for d in dirs if not d.startswith(".")]
-        for fn in files:
-            if fn.startswith("."):
-                continue
-            full = os.path.join(dirpath, fn)
-            rel = os.path.relpath(full, root).replace(os.sep, "/")
-            if rel not in managed and not os.path.islink(full):
-                parts = os.path.relpath(full, md).replace(os.sep, "/").split("/")
-                units.add(parts[0] if len(parts) > 1 else os.path.splitext(parts[0])[0])
-    return len(units)
+    return len(manager._unmanaged_units(game, mods)[1])
+
+
+def adopt_reason(manager: ModManager, game: GameProfile) -> str:
+    """Why the 'Unmanaged mods' fix found nothing to add (shown instead of a bare "Added 0 mod(s)")."""
+    root = game.game_dir(manager.settings.extra_library_paths)
+    if not root:
+        return "the game folder was not found."
+    md = os.path.join(root, *game.mod_path.strip("/").split("/"))
+    if game.shared_mod_dir:
+        return "this game's mods folder also holds base-game files, so nothing is adopted automatically."
+    if game.layout_guess:
+        return "this game's mods folder is only a guess, so its files are not adopted automatically."
+    if not os.path.isdir(md):
+        return "the mods folder does not exist yet."
+    tracked = len(manager.list(game))
+    return (f"no eligible unmanaged mods found - everything in the mods folder is already tracked ({tracked} mod(s)) "
+            "or is not a mod file.")
 
 
 def requirement_issues(manager: ModManager, game: GameProfile, reqs: dict[int, list[dict]],
@@ -236,21 +248,24 @@ def apply_fix(manager: ModManager, game: GameProfile, issue: Issue) -> str:
         os.makedirs(d["path"], exist_ok=True)
         return "Mods folder created"
     if fx == "flatten":
+        if d.get("root") or layout.applies(game):
+            root = d.get("root") or manager._game_root(game)
+            rep = layout.normalize_layout(game, root)
+            n = layout.reconcile_tracked(manager, game, root)
+            msg = layout.describe(rep)
+            return msg + (f"; {n} tracked file path(s) updated" if n else "")
         nested = d["path"]
         parent = os.path.dirname(nested)
-        moved = 0
+        rep = {"moved": 0, "dupes": 0, "kept": 0, "cleaned": 0, "steps": []}
         for name in os.listdir(nested):
-            dst = os.path.join(parent, name)
-            if os.path.exists(dst):
-                continue
-            shutil.move(os.path.join(nested, name), dst)
-            moved += 1
+            layout.merge(os.path.join(nested, name), os.path.join(parent, name), rep)
         try:
             os.rmdir(nested)
+            rep["cleaned"] += 1
         except OSError:
             pass
         manager.scan_unmanaged(game)
-        return f"Moved {moved} item(s) up one level"
+        return layout.describe(rep)
     if fx == "chmod":
         n = 0
         for r, dirs, files in os.walk(d["path"]):
@@ -302,7 +317,8 @@ def apply_fix(manager: ModManager, game: GameProfile, issue: Issue) -> str:
         rules.apply_rules(manager, game)
         return f"Removed {n} rule(s) that formed a loop"
     if fx == "adopt":
-        return f"Added {len(manager.scan_unmanaged(game))} mod(s)"
+        n = len(manager.scan_unmanaged(game))
+        return f"Added {n} mod(s)" if n else "Added 0 mods: " + adopt_reason(manager, game)
     if fx == "restore_vanilla":
         return f"Restored {manager.restore_mods(game)} mod(s)"
     return ""

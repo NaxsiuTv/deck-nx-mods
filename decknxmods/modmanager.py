@@ -18,7 +18,7 @@ import time
 import xml.etree.ElementTree as _ET
 from dataclasses import asdict, dataclass, field
 
-from . import archives, config, fomod, log
+from . import archives, config, fomod, layout, log
 from .games import GameProfile
 
 JUNK_EXT = (".txt", ".md", ".url", ".html", ".htm", ".pdf", ".jpg", ".jpeg", ".png", ".webp",
@@ -94,7 +94,7 @@ def plan_layout(files: list[str], game: GameProfile, mod_folder: str) -> dict[st
         if payload and len(payload) >= len([f for f in files if not f.lower().endswith(JUNK_EXT)]):
             for f in payload:
                 parts = f.split("/")
-                mapping[f] = "/".join(parts[hits[f]:])
+                mapping[f] = layout.norm_rel(game, "/".join(parts[hits[f]:]))   # Mods/x, mods/mods/x -> mods/x
             return mapping
 
     # 2) Strip known prefixes (e.g. "~mods/") wherever they appear near the top.

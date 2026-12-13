@@ -2296,3 +2296,173 @@ def test_no_secrets_committed_and_disclaimer_present():
     import inspect
     src = inspect.getsource(screens.SettingsScreen)
     assert "DISCLAIMER" in src
+
+
+# ------------------------------------------------------------------ Witcher 3 layout flattening
+def _w3(env, tmp):
+    _, config, games, mm = env
+    gd = tmp / "Steam" / "steamapps" / "common" / "The Witcher 3"
+    gd.mkdir(parents=True)
+    w3 = _games(games)["witcher3"]
+    w3.game_path = str(gd)
+    return w3, gd
+
+
+def _put(base, rel, text="x"):
+    p = base / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+    return p
+
+
+def test_layout_candidates_normalise_paths(env):
+    from decknxmods import layout
+    tmp, config, games, mm = env
+    w3, _ = _w3(env, tmp)
+    assert layout.norm_rel(w3, "Mods/modA/content/x.bin") == "mods/modA/content/x.bin"
+    assert layout.norm_rel(w3, "mods/mods/modA/content/x.bin") == "mods/modA/content/x.bin"
+    assert layout.norm_rel(w3, "mods/Mods/modA/content/x.bin") == "mods/modA/content/x.bin"
+    assert layout.norm_rel(w3, "Cool_Mod-1234-1-0/bin/config/r4game/x.xml") == "bin/config/r4game/x.xml"
+    assert layout.norm_rel(w3, "Cool_Mod-1234-1-0/Mods/modA/content/x.bin") == "mods/modA/content/x.bin"
+    assert layout.norm_rel(w3, "mods/Cool-12-1/modA/content/x.bin") == "mods/modA/content/x.bin"
+    assert layout.norm_rel(w3, "mods/modA/content/x.bin") == "mods/modA/content/x.bin"   # already fine
+    assert layout.candidates(w3, "dlc/dlcX/a.w3strings") == []
+
+
+def test_install_flattens_wrapper_and_mods_casing(env):
+    tmp, config, games, mm = env
+    w3, gd = _w3(env, tmp)
+    man = mm.ModManager(config.Settings())
+    arc = tmp / "wrap.zip"
+    with zipfile.ZipFile(arc, "w") as z:
+        z.writestr("Better Hud-1234-1-0/Mods/modHud/content/a.bin", "a")
+        z.writestr("Better Hud-1234-1-0/bin/config/r4game/user_config_matrix/pc/hud.xml", "h")
+    mod = man.install_archive(w3, str(arc), "Better Hud", mod_id=1234, file_id=1)
+    assert "mods/modHud/content/a.bin" in mod.files
+    assert "bin/config/r4game/user_config_matrix/pc/hud.xml" in mod.files
+    assert (gd / "mods" / "modHud" / "content" / "a.bin").is_file()
+    assert not any("Better Hud" in f or f.startswith("Mods/") for f in mod.files)
+
+
+def test_flatten_wrapper_dirs_in_game_root_and_nested_mods(env):
+    from decknxmods import layout
+    tmp, config, games, mm = env
+    w3, gd = _w3(env, tmp)
+    _put(gd, "Cool-12-1-0/bin/config/c.xml", "c")
+    _put(gd, "Cool-12-1-0/dlc/dlcCool/d.bin", "d")
+    _put(gd, "Cool-12-1-0/mods/modCool/content/m.bin", "m")
+    _put(gd, "mods/mods/modNest/content/n.bin", "n")
+    _put(gd, "mods/Mods/modNest2/content/n2.bin", "n2")
+    _put(gd, "mods/Arch-77-2-0/modInArch/content/i.bin", "i")
+    rep = layout.normalize_layout(w3, str(gd))
+    assert (gd / "bin/config/c.xml").is_file() and (gd / "dlc/dlcCool/d.bin").is_file()
+    for rel in ("mods/modCool/content/m.bin", "mods/modNest/content/n.bin", "mods/modNest2/content/n2.bin",
+                "mods/modInArch/content/i.bin"):
+        assert (gd / rel).is_file(), rel
+    assert not (gd / "Cool-12-1-0").exists() and not (gd / "mods/mods").exists() and not (gd / "mods/Mods").exists()
+    assert not (gd / "mods/Arch-77-2-0").exists()
+    assert rep["moved"] >= 6
+    again = layout.normalize_layout(w3, str(gd))
+    assert again["moved"] == again["cleaned"] == again["dupes"] == 0 and layout.find_problems(w3, str(gd)) == []
+
+
+def test_flatten_mods_vs_Mods_casing_and_duplicates(env):
+    from decknxmods import layout
+    tmp, config, games, mm = env
+    w3, gd = _w3(env, tmp)
+    _put(gd, "mods/modA/content/a.bin", "same")
+    _put(gd, "mods/mods/modA/content/a.bin", "same")           # duplicate of the top-level copy
+    _put(gd, "mods/mods/modA/content/b.bin", "b")
+    _put(gd, "mods/mods/modB/content/z.bin", "one")
+    _put(gd, "mods/modB/content/z.bin", "different!")           # differs: keep both, say so
+    rep = layout.normalize_layout(w3, str(gd))
+    assert rep["dupes"] == 1 and rep["moved"] == 1 and rep["kept"] == 1
+    assert (gd / "mods/modA/content/b.bin").read_text() == "b"
+    assert (gd / "mods/modB/content/z.bin").read_text() == "different!"
+    assert "left 1 differing" in layout.describe(rep)
+    # real case-folding folders in the game root (Linux is case sensitive)
+    _put(gd, "Mods/modC/content/c.bin", "c")
+    if (gd / "Mods").is_dir() and "Mods" in os.listdir(gd):
+        layout.normalize_layout(w3, str(gd))
+        assert "Mods" not in os.listdir(gd) and (gd / "mods/modC/content/c.bin").is_file()
+
+
+def test_reconcile_tracked_paths_and_idempotent_fix_all_and_rescan(env):
+    from decknxmods import health, layout
+    tmp, config, games, mm = env
+    w3, gd = _w3(env, tmp)
+    man = mm.ModManager(config.Settings())
+    arc = tmp / "plain.zip"
+    with zipfile.ZipFile(arc, "w") as z:
+        z.writestr("mods/modA/content/a.bin", "a")
+        z.writestr("mods/modA/content/b.bin", "b")
+    mod = man.install_archive(w3, str(arc), "Mod A", mod_id=5, file_id=1)
+    # something (another tool / old DeckNxMods) nested the files and the registry still points to the old place
+    man.disable(w3, mod.key)
+    reg = man.list(w3)
+    for m in reg:
+        m.files = ["mods/mods/" + f[len("mods/"):] for f in m.files]
+    man._save(w3, reg)
+    shutil.rmtree(man.staging_dir(w3, mod.key))
+    _put(gd, "mods/modA/content/a.bin", "a")                      # the files really live at the top level
+    _put(gd, "mods/modA/content/b.bin", "b")
+    _put(gd, "mods/mods/modZ/content/z.bin", "z")                 # plus a genuinely nested folder
+    man.get(w3, mod.key).enabled = True
+    reg = man.list(w3)
+    reg[0].enabled = True
+    man._save(w3, reg)
+    issues = health.scan(man, w3)
+    assert not any(i.id.startswith("missing:") for i in issues)    # reconciled, not "missing from the game"
+    assert sorted(man.get(w3, mod.key).files) == ["mods/modA/content/a.bin", "mods/modA/content/b.bin"]
+    assert any(i.id == "nested" for i in issues)
+    msgs = health.fix_all(man, w3, issues)
+    assert any("moved" in m.lower() or "flattened" in m.lower() for m in msgs)
+    assert not (gd / "mods/mods").exists() and (gd / "mods/modZ/content/z.bin").is_file()
+    for _ in range(2):                                             # Rescan / Fix all again: nothing to do, nothing new
+        again = health.scan(man, w3)
+        assert not any(i.id in ("nested",) or i.id.startswith("missing:") for i in again)
+        assert not (gd / "mods/mods").exists()
+        health.fix_all(man, w3, [i for i in again if i.fix and i.id != "unmanaged"])
+        assert not (gd / "mods/mods").exists()
+    assert sorted(man.get(w3, mod.key).files) == ["mods/modA/content/a.bin", "mods/modA/content/b.bin"]
+
+
+def test_reconcile_moves_staging_copy_along(env):
+    from decknxmods import layout
+    tmp, config, games, mm = env
+    w3, gd = _w3(env, tmp)
+    man = mm.ModManager(config.Settings())
+    arc = tmp / "s.zip"
+    with zipfile.ZipFile(arc, "w") as z:
+        z.writestr("mods/modQ/content/s.bin", "s")
+    mod = man.install_archive(w3, str(arc), "S", mod_id=6, file_id=1)
+    reg = man.list(w3)
+    reg[0].files = ["mods/Mods/modQ/content/s.bin"]
+    man._save(w3, reg)
+    stage = man.staging_dir(w3, mod.key)
+    old = os.path.join(stage, "mods", "Mods", "modQ", "content", "s.bin")
+    os.makedirs(os.path.dirname(old), exist_ok=True)
+    open(old, "w").write("s")
+    assert layout.reconcile_tracked(man, w3, str(gd)) == 1
+    assert layout.reconcile_tracked(man, w3, str(gd)) == 0         # idempotent
+    assert man.get(w3, mod.key).files == ["mods/modQ/content/s.bin"]
+    assert os.path.isfile(os.path.join(stage, "mods", "modQ", "content", "s.bin"))
+
+
+def test_zero_item_messages_explain_why(env):
+    from decknxmods import health, layout
+    tmp, config, games, mm = env
+    w3, gd = _w3(env, tmp)
+    man = mm.ModManager(config.Settings())
+    (gd / "mods" / "mods" / "empty").mkdir(parents=True)           # only an empty nested folder
+    issue = next(i for i in health.scan(man, w3) if i.id == "nested")
+    msg = health.apply_fix(man, w3, issue)
+    assert msg.startswith("Moved 0 items") and "empty nested folder" in msg
+    assert not (gd / "mods" / "mods").exists()
+    assert "Nothing needed moving" in layout.describe({"moved": 0, "dupes": 0, "kept": 0, "cleaned": 0})
+    dup = {"moved": 0, "dupes": 2, "kept": 0, "cleaned": 1}
+    assert "already exist" in layout.describe(dup)
+    # Unmanaged mods fix that adds nothing says why
+    msg = health.apply_fix(man, w3, health.Issue("unmanaged", "info", "x", fix="adopt"))
+    assert msg.startswith("Added 0 mods: ") and len(msg) > 30
+    assert "already tracked" in msg or "no eligible" in msg
