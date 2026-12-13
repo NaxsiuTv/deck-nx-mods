@@ -25,7 +25,7 @@ def wants_dll_override(game, root: str | None) -> bool:
     return (game.id == "stellarblade" or getattr(game, "engine", "") == "unreal" or uses_ue4ss(root))
 
 
-ENGINE_NAMES = {"unreal": "Unreal Engine", "unity": "Unity", "re_engine": "RE Engine"}
+ENGINE_NAMES = {"unreal": "Unreal Engine", "unity": "Unity", "re_engine": "RE Engine", "redengine": "REDengine"}
 
 
 def _ls(path: str) -> list[str]:
@@ -77,11 +77,33 @@ def _find_re_engine(root: str) -> dict | None:
     return None
 
 
+def _find_redengine(root: str) -> dict | None:
+    """REDengine 4 (Cyberpunk: r6 + archive/pc) and REDengine 3 (Witcher: bin/x64 + content / mods)."""
+    names = {n.lower() for n in _ls(root)}
+    if "r6" in names and "archive" in names:
+        return {"engine": "redengine", "mod_path": "archive/pc/mod", "install_mode": "root", "load_order": "",
+                "game_root_markers": ["archive", "bin", "r6", "engine"], "strip_prefixes": []}
+    if "content" in names and "bin" in names and os.path.isdir(os.path.join(root, "bin", "x64")):
+        return {"engine": "redengine", "mod_path": "mods", "install_mode": "root", "load_order": "",
+                "game_root_markers": ["mods", "bin", "dlc"], "strip_prefixes": []}
+    return None
+
+
+def default_layout() -> dict:
+    """Fallback for a game with a Nexus page but an unrecognised engine: a ``mods`` folder in the game root.
+
+    Archives that already follow the game-root layout (bin/, data/, plugins/ ...) are installed as they are.
+    """
+    return {"engine": "", "mod_path": "mods", "install_mode": "root", "load_order": "",
+            "game_root_markers": ["bin", "data", "plugins", "bepinex", "reframework", "natives", "content",
+                                  "archive", "r6", "engine", "mods", "dlc"], "strip_prefixes": []}
+
+
 def detect(root: str | None) -> dict | None:
     """Layout fields (mod_path, install_mode, ...) + 'engine' for the game folder, or None if unknown."""
     if not root or not os.path.isdir(root):
         return None
-    for probe in (_find_re_engine, _find_unreal, _find_unity):
+    for probe in (_find_re_engine, _find_redengine, _find_unreal, _find_unity):
         found = probe(root)
         if found:
             return found

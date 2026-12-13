@@ -134,7 +134,7 @@ class App:
 
     def reload_games(self) -> None:
         from .games import load_games
-        from .games import recover_installed
+        from .games import recover_installed, visible_games
         self.games = load_games(self.settings.extra_library_paths, self.settings.show_all_games)
         try:
             found, libs = recover_installed(self.games, self.settings.extra_library_paths)
@@ -152,6 +152,7 @@ class App:
                         self.games.append(g)
         except Exception as e:  # noqa: BLE001 - recovery must never block startup
             log.info("Game recovery failed: %s", e)
+        self.games = visible_games(self.games, self.settings.hidden_games, self.settings.show_unlisted_apps)
 
     def library_paths(self) -> list[str]:
         from . import steam
@@ -311,6 +312,28 @@ class App:
         if not self.inputs.has_pad:
             return "No controller - use touch or keyboard"
         return ""
+
+    @staticmethod
+    def gaming_mode() -> bool:
+        """True inside Steam Gaming Mode (gamescope), where Dolphin / xdg-open folders cannot be used with a pad."""
+        e = os.environ
+        return bool(e.get("SteamAppId") or e.get("SteamGameId") or e.get("GAMESCOPE_WAYLAND_DISPLAY")
+                    or e.get("XDG_CURRENT_DESKTOP", "").lower() == "gamescope")
+
+    def hide_game(self, g) -> None:
+        from .games import game_token
+        tok = game_token(g)
+        if tok not in self.settings.hidden_games:
+            self.settings.hidden_games = list(self.settings.hidden_games) + [tok]
+            self.settings.save()
+        self.reload_games()
+
+    def restore_hidden_games(self) -> int:
+        n = len(self.settings.hidden_games)
+        self.settings.hidden_games = []
+        self.settings.save()
+        self.reload_games()
+        return n
 
     def open_path(self, path: str) -> None:
         """Open a folder in the desktop file manager."""

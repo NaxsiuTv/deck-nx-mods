@@ -218,11 +218,13 @@ class HomeScreen(Screen):
         items = [("Locate Game Folder...", lambda: locate_game_folder(self.app, g))]
         if g.nexus_url:
             items.append(("Open Nexus Mods page", lambda: self.app.open_url(g.nexus_url)))
-        path = g.install_dir(self.app.settings.extra_library_paths)
-        if path:
-            items.append(("Open Game Folder", lambda: self.app.open_path(path)))
+        items.append(("Hide from home screen", lambda: (self.app.hide_game(g), self.app.toast(
+            f"Hidden: {g.name} (Settings > Restore hidden games)", "info", 4))))
         if any(u.get("id") == g.id for u in _user_entries()):
             items.append(("Remove from the list" if not g.builtin else "Restore default profile", remove))
+        path = g.install_dir(self.app.settings.extra_library_paths)
+        if path and not self.app.gaming_mode():              # Dolphin has no pad navigation inside Gaming Mode
+            items.append(("Open Game Folder (Desktop Mode)", lambda: self.app.open_path(path)))
         self.app.push(MenuDialog(self.app, g.name, items, width=640))
 
     def open(self, i: int) -> None:
@@ -873,6 +875,12 @@ class SettingsScreen(Screen):
                 dict(kind="toggle", label="Show every supported game", get=lambda: s.show_all_games,
                      set=self._set_show_all,
                      desc="Installed Steam games from the built-in catalog appear automatically. Turn this on to list all of them."),
+                dict(kind="toggle", label="Show unlisted Steam apps", get=lambda: s.show_unlisted_apps,
+                     set=lambda v: (self.put("show_unlisted_apps", bool(v)), self.app.reload_games()),
+                     desc="Steam apps without a Nexus Mods page (tools like Lossless Scaling) are hidden by default."),
+                dict(kind="button", label="Hidden games", value=str(len(s.hidden_games)), button="Restore",
+                     fn=self.restore_hidden,
+                     desc="Games you hid with X > Hide from home screen, plus live-service titles hidden by default."),
                 dict(kind="toggle", label="Controller hints", get=lambda: s.show_hints,
                      set=lambda v: self.put("show_hints", v),
                      desc="Show the button hints (A / B / X / Y) in the bar at the bottom of each screen."),
@@ -929,6 +937,10 @@ class SettingsScreen(Screen):
     def put(self, name: str, value) -> None:
         setattr(self.app.settings, name, value)
         self.app.settings.save()
+
+    def restore_hidden(self) -> None:
+        n = self.app.restore_hidden_games()
+        self.app.toast(f"Restored {n} hidden game(s)" if n else "No hidden games", "ok")
 
     def _set_show_all(self, v) -> None:
         self.put("show_all_games", bool(v))
@@ -1476,14 +1488,10 @@ class GameInfoScreen(Screen):
         g = self.game
         return [("Open Nexus Mods page" if g.nexus_url else "Not listed on Nexus Mods",
                  (lambda: self.app.open_url(g.nexus_url)) if g.nexus_url else None),
-                ("Open Game Folder", self.open_folder if self.path else None),
                 ("Locate Game Folder...", lambda: locate_game_folder(self.app, g, lambda _g: self.app.pop_to_home()))]
 
     def hints(self):
         return [("A", "Select"), ("B", "Back")]
-
-    def open_folder(self) -> None:
-        self.app.open_path(self.path)
 
     def handle_action(self, a: str) -> None:
         n = len(self.buttons())

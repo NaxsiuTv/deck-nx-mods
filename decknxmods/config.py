@@ -111,6 +111,7 @@ DOWNLOAD_AHEAD_STEPS = [1, 2, 3, 5]
 TOUCH_SPEEDS = [0.75, 1.0, 1.5, 2.0]
 ADULT_MODES = ["hide", "profile", "show"]
 DEFAULT_REPO = "NaxsiuTv/deck-nx-mods"
+DEFAULT_HIDDEN_APPIDS = ("230410", "1085660", "1172470", "578080", "730", "570", "359550", "2073850", "2767030")
 
 
 @dataclass
@@ -133,6 +134,8 @@ class Settings:
     bandwidth_kb: int = 0                    # 0 = unlimited (KiB/s)
     min_free_gb: int = 2                     # Disk Safety
     github_token: str = ""                   # optional, needed only for private release repos
+    hidden_games: list = field(default_factory=lambda: [f"steam:{a}" for a in DEFAULT_HIDDEN_APPIDS])
+    show_unlisted_apps: bool = False         # list Steam apps that have no Nexus Mods page
     update_repo: str = DEFAULT_REPO
 
     @property

@@ -1745,10 +1745,107 @@ def test_locate_folder_profile_and_info_screen(env, tmp_path, monkeypatch):
     scr = screens.GameInfoScreen(info_app, g)
     assert scr.path == str(folder)
     scr.handle_action(inp.A)
-    scr.handle_action(inp.DOWN)
-    scr.handle_action(inp.A)
-    assert opened == ["https://www.nexusmods.com/weirdgame", str(folder)]
+    assert opened == ["https://www.nexusmods.com/weirdgame"]
+    assert not any("Folder" in label and "Locate" not in label for label, _ in scr.buttons())   # no Open Game Folder
     picker = extra.FilePicker(info_app, str(tmp_path), lambda p: opened.append(p), "Locate Game Folder", pick_dir=True)
     assert all(r["dir"] for r in picker.rows) and picker.title == "Locate Game Folder"
     picker.handle_action(inp.Y)
     assert opened[-1] == str(tmp_path)
+
+
+# ------------------------------------------------------------------ v0.5.9 discovery refinements
+NEXUS_SAMPLE = [{"id": 952, "name": "The Witcher 3", "domain_name": "witcher3"},
+                {"id": 1, "name": "Resident Evil 2", "domain_name": "residentevil22019"},
+                {"id": 2, "name": "Saints Row: The Third", "domain_name": "saintsrow3remaster"},
+                {"id": 3, "name": "Warframe", "domain_name": "warframe"}]
+
+
+def _seed_nexus(config, games=NEXUS_SAMPLE):
+    from decknxmods import discovery
+    discovery.save_nexus_cache(games)
+    return discovery
+
+
+def test_witcher3_goty_binds_to_builtin_profile(env):
+    tmp, config, games, _ = env
+    _seed_nexus(config)
+    lib = tmp / "SD" / "steamapps"
+    _acf(lib, "499450", "The Witcher 3: Wild Hunt - Game of the Year Edition", "The Witcher 3 Wild Hunt GOTY")
+    loaded = games.load_games([str(lib)])
+    w3 = [g for g in loaded if g.nexus_domain == "witcher3"]
+    assert len(w3) == 1 and w3[0].id == "witcher3" and w3[0].managed and not w3[0].discovered
+    assert w3[0].install_dir([str(lib)]).endswith("The Witcher 3 Wild Hunt GOTY")
+    from decknxmods import discovery
+    prof = {g.id: g for g in games.catalog_games()}
+    prof["witcher3"] = w3[0]
+    entry = {"appid": "292030", "name": "Anything at all"}
+    assert discovery.match_profile(entry, prof.values(), []).id == "witcher3"            # by AppID
+    assert discovery.match_profile({"appid": "1", "name": "The Witcher 3: Wild Hunt"}, prof.values(),
+                                   NEXUS_SAMPLE).id == "witcher3"                         # by domain / title
+
+
+def test_any_nexus_game_gets_full_layout_and_info_only_without_match(env):
+    tmp, config, games, _ = env
+    _seed_nexus(config)
+    lib = tmp / "SD" / "steamapps"
+    _acf(lib, "883710", "Resident Evil 2", "RESIDENT EVIL 2  BIOHAZARD RE2")
+    (lib / "common" / "RESIDENT EVIL 2  BIOHAZARD RE2" / "re_chunk_000.pak").write_text("x")
+    _acf(lib, "55230", "Saints Row: The Third", "Saints Row The Third")                # unknown engine
+    _acf(lib, "993090", "Lossless Scaling", "Lossless Scaling")
+    by = {g.steam_appid: g for g in games.load_games([str(lib)])}
+    re2, sr3, ls = by["883710"], by["55230"], by["993090"]
+    assert re2.managed and re2.nexus_domain == "residentevil22019" and re2.engine == "re_engine"
+    assert sr3.managed and sr3.nexus_domain == "saintsrow3remaster"
+    assert sr3.mod_path == "mods" and sr3.install_mode == "root" and sr3.game_root_markers      # default layout
+    assert not ls.managed and ls.nexus_url == ""                                        # only these are info-only
+    from decknxmods import engine
+    ue = tmp / "ue"
+    (ue / "ABC" / "Content" / "Paks").mkdir(parents=True)
+    assert engine.detect(str(ue))["mod_path"] == "ABC/Content/Paks/~mods"
+    red = tmp / "red"
+    (red / "r6").mkdir(parents=True)
+    (red / "archive").mkdir()
+    assert engine.detect(str(red))["mod_path"] == "archive/pc/mod"
+
+
+def test_hidden_games_unlisted_apps_and_restore(env):
+    tmp, config, games, _ = env
+    _seed_nexus(config)
+    lib = tmp / "SD" / "steamapps"
+    _acf(lib, "883710", "Resident Evil 2", "RE2")
+    _acf(lib, "993090", "Lossless Scaling", "Lossless Scaling")
+    _acf(lib, "230410", "Warframe", "Warframe")
+    loaded = games.load_games([str(lib)])
+    st = config.Settings()
+    assert "steam:230410" in st.hidden_games                                       # pre-seeded ignore list
+    shown = {g.steam_appid for g in games.visible_games(loaded, st.hidden_games, st.show_unlisted_apps)}
+    assert "883710" in shown and "993090" not in shown and "230410" not in shown
+    with_unlisted = {g.steam_appid for g in games.visible_games(loaded, st.hidden_games, True)}
+    assert "993090" in with_unlisted and "230410" not in with_unlisted
+    restored = {g.steam_appid for g in games.visible_games(loaded, [], False)}
+    assert "230410" in restored and "993090" not in restored
+    re2 = next(g for g in loaded if g.steam_appid == "883710")
+    hidden = [games.game_token(re2)]
+    assert "883710" not in {g.steam_appid for g in games.visible_games(loaded, hidden)}
+    # without a Nexus list nothing can be judged "unlisted", so nothing is hidden for that reason
+    assert "993090" in {g.steam_appid for g in games.visible_games(loaded, [], False, nexus_loaded=False)}
+    st.hidden_games = []
+    st.save()
+    assert config.Settings.load().hidden_games == []                                # persisted restore
+
+
+def test_app_hide_and_restore_and_gaming_mode(env, monkeypatch):
+    tmp, config, games, _ = env
+    from types import SimpleNamespace
+    from decknxmods.app import App
+    reloads = []
+    app = SimpleNamespace(settings=config.Settings(), reload_games=lambda: reloads.append(1))
+    g = games.GameProfile.from_dict({"id": "zz", "name": "ZZ", "nexus_domain": "zz", "steam_appid": "4242"})
+    App.hide_game(app, g)
+    assert "steam:4242" in app.settings.hidden_games and "steam:4242" in config.Settings.load().hidden_games
+    assert App.restore_hidden_games(app) >= 1 and app.settings.hidden_games == [] and len(reloads) == 2
+    for k in ("SteamAppId", "SteamGameId", "GAMESCOPE_WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP"):
+        monkeypatch.delenv(k, raising=False)
+    assert not App.gaming_mode()
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "gamescope")
+    assert App.gaming_mode()

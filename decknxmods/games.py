@@ -5,7 +5,7 @@ import os
 import re
 from dataclasses import asdict, dataclass, field
 
-from . import config, steam
+from . import config, engine, steam
 
 INSTALL_MODES = ("subfolder", "root")
 LOAD_ORDER_MODES = ("", "pak_prefix", "witcher3")
@@ -141,13 +141,14 @@ def profile_from_folder(path: str, nexus_games: list | None = None, extra_paths:
                         steam_games: list | None = None) -> GameProfile:
     """Profile for a game folder: name / AppID from the folder, layout from the engine, Nexus page from the cache.
 
-    Without a recognised layout the profile has an empty mod_path (info view only, see GameProfile.managed).
+    A game with a Nexus page always gets a mod layout (the detected engine's, else a default ``mods`` folder in the
+    game root); one without any Nexus match has an empty mod_path (info view only, see GameProfile.managed).
     """
     from . import discovery
     info = discovery.identify_folder(path, extra_paths, steam_games)
-    layout = info["layout"] or {}
     nx = discovery.resolve_nexus(info["name"], nexus_games if nexus_games is not None
                                  else discovery.load_nexus_cache())
+    layout = info["layout"] or (engine.default_layout() if nx else {})
     d = {"id": slugify(info["name"]), "name": info["name"], "steam_appid": info["steam_appid"],
          "nexus_domain": (nx or {}).get("domain_name", ""), "game_path": info["path"],
          "mod_path": layout.get("mod_path", ""), "install_mode": layout.get("install_mode", "subfolder"),
@@ -159,14 +160,27 @@ def profile_from_folder(path: str, nexus_games: list | None = None, extra_paths:
 
 
 def _add_discovered(games: dict, extra_paths) -> None:
-    """Every installed Steam game that has no profile yet (tooling like Proton filtered out)."""
+    """Every installed Steam game that has no profile yet (tooling like Proton filtered out).
+
+    A game that belongs to a known profile - by AppID, Nexus domain or title - is bound to it instead of getting a
+    second tile (e.g. the Witcher 3 GOTY edition has its own AppID).
+    """
     from . import discovery
-    have_appids = {g.steam_appid for g in games.values() if g.steam_appid}
     have_paths = {os.path.abspath(os.path.expanduser(g.game_path)) for g in games.values() if g.game_path}
     nexus = discovery.load_nexus_cache()
     found = discovery.scan_steam(extra_paths)
+    catalog = {g.id: g for g in catalog_games() if g.id not in games}
     for e in found:
-        if e["appid"] in have_appids or os.path.abspath(e["path"]) in have_paths:
+        if os.path.abspath(e["path"]) in have_paths:
+            continue
+        m = discovery.match_profile(e, list(games.values()) + list(catalog.values()), nexus)
+        if m is not None:
+            if m.id not in games:                              # catalog game installed under another AppID
+                m = GameProfile.from_dict(m.to_dict(), builtin=m.builtin)
+                m.discovered = True
+                games[m.id] = m
+            if not m.install_dir(extra_paths):
+                m.game_path = e["path"]                        # point the profile at this install
             continue
         g = profile_from_folder(e["path"], nexus, extra_paths, found)
         g.name, g.steam_appid, g.discovered = e["name"], e["appid"], True
@@ -217,6 +231,31 @@ def recover_installed(games: list[GameProfile], extra_paths: list | None = None)
             if lib not in have_libs and lib not in libs:
                 libs.append(lib)
     return recovered, libs
+
+
+def game_token(g: GameProfile) -> str:
+    """Stable identity used by the hide list: the Steam AppID when there is one, else the profile id."""
+    return f"steam:{g.steam_appid}" if g.steam_appid else f"id:{g.id}"
+
+
+def visible_games(games: list[GameProfile], hidden: list | None, show_unlisted: bool = False,
+                  nexus_loaded: bool | None = None) -> list[GameProfile]:
+    """Home-screen list: drops hidden games and auto-detected Steam apps that are not on Nexus Mods.
+
+    The "not on Nexus" rule only applies once the Nexus game list is known (otherwise every app would vanish).
+    """
+    from . import discovery
+    if nexus_loaded is None:
+        nexus_loaded = bool(discovery.load_nexus_cache())
+    hide = set(hidden or [])
+    out = []
+    for g in games:
+        if game_token(g) in hide:
+            continue
+        if g.discovered and not g.nexus_domain and nexus_loaded and not show_unlisted:
+            continue
+        out.append(g)
+    return out
 
 
 def _detect_engines(games: dict, extra_paths) -> None:

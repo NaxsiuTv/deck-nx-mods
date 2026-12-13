@@ -16,6 +16,8 @@ NEXUS_TTL = 7 * 24 * 3600
 
 # Steam "apps" that are tooling, not games.
 SKIP_APPIDS = {"228980", "1493710", "1628350", "1391110", "1070560", "1113280", "1245040", "2180100", "250820"}
+# Live-service titles that have a Nexus page but nothing to mod offline: hidden from the home screen by default.
+DEFAULT_HIDDEN_APPIDS = config.DEFAULT_HIDDEN_APPIDS
 SKIP_NAME_PREFIXES = ("proton", "steam linux runtime", "steamworks common redistributables", "steamvr",
                       "steam controller configs", "steam client", "steamworks shared")
 
@@ -180,6 +182,36 @@ def resolve_nexus(name: str, nexus_games: list[dict], hint_domain: str = "") -> 
         if len(gn) >= 4 and (key.startswith(gn + " ") or gn.startswith(key + " ")) and len(gn) > best_len:
             best, best_len = g, len(gn)
     return best
+
+
+def match_profile(entry: dict, profiles, nexus_games: list[dict], domain: str = "") -> object | None:
+    """The known game profile an installed Steam app belongs to.
+
+    Order: Steam AppID, resolved Nexus ``domain_name`` (so editions with another AppID - e.g. the Witcher 3 GOTY -
+    bind to the same profile), exact normalised title, then title prefix either way.
+    """
+    profiles = list(profiles)
+    appid = str(entry.get("appid") or "")
+    for p in profiles:
+        if appid and str(getattr(p, "steam_appid", "")) == appid:
+            return p
+    if not domain:
+        nx = resolve_nexus(entry.get("name", ""), nexus_games)
+        domain = (nx or {}).get("domain_name", "")
+    if domain:
+        for p in profiles:
+            if getattr(p, "nexus_domain", "") == domain:
+                return p
+    key = _norm(entry.get("name", ""))
+    if key:
+        for p in profiles:
+            if _norm(p.name) == key:
+                return p
+        for p in profiles:
+            pn = _norm(p.name)
+            if len(pn) >= 6 and (key.startswith(pn + " ") or pn.startswith(key + " ")):
+                return p
+    return None
 
 
 def nexus_url(domain: str) -> str:
