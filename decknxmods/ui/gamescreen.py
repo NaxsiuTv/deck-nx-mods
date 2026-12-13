@@ -1095,6 +1095,11 @@ class GameScreen(Screen):
         start_download(self.app, self.game, task)
 
     def update_app(self) -> None:
+        from .. import selfupdate
+        if selfupdate.app_dir() and self.app_update and self.app_update.get("newer"):
+            self.app.update_info = self.app_update
+            self.app.confirm_update()
+            return
         info = self.app_update
         if not info or not info.get("asset"):
             self.app.open_url(info["url"]) if info else None

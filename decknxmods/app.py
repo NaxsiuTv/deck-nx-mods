@@ -60,6 +60,9 @@ class App:
                                              lambda: self._on_task_event(kind, task)))
         self._nxm_poll = 0.0
         self.errors = 0
+        self.update_info: dict | None = None        # latest release check (None = unknown)
+        self.update_state = ""                      # "", "checking...", "Downloading 40%", error text...
+        self.update_busy = False
         self.queue_file = os.path.join(config.CONFIG_DIR, "queue.json")
         if not headless:
             try:
@@ -74,6 +77,8 @@ class App:
         self.push(HomeScreen(self))
         self._startup_scan()
         self._startup_validate()
+        if not headless:
+            self.check_update(silent=True)
 
     # ----------------------------------------------------------------- display
     def _open_display(self, windowed: bool, headless: bool) -> None:
@@ -166,6 +171,90 @@ class App:
             log.register_identity(st.nexus_user)
 
         run_async(self, self.client.validate, ok, lambda e: log.warning("startup key check failed: %s", e))
+
+    # ------------------------------------------------------------ self-update
+    @property
+    def update_available(self) -> bool:
+        return bool(self.update_info and self.update_info.get("newer"))
+
+    def check_update(self, silent: bool = False) -> None:
+        from . import updates
+        from .ui.screens import run_async
+        if self.update_busy:
+            return
+        self.update_state = "checking..."
+        s = self.settings
+
+        def ok(info):
+            self.update_info, self.update_state = info, ""
+            if not silent:
+                self.toast(f"New version {info['latest']} is available" if info["newer"]
+                           else "DeckNxMods is up to date", "info" if info["newer"] else "ok")
+
+        def err(e):
+            self.update_state = "" if silent else str(e)
+            log.warning("update check failed: %s", e)
+            if not silent:
+                self.toast(f"Update check failed: {e}", "warn", 5)
+
+        run_async(self, lambda: updates.check_app_update(s.update_repo, s.github_token), ok, err)
+
+    def confirm_update(self) -> None:
+        """Ask, then download + verify + install the latest release and restart into it."""
+        from . import selfupdate
+        from .ui.base import confirm, message
+        info = self.update_info
+        if not info or not info.get("newer"):
+            self.toast("DeckNxMods is already up to date", "ok")
+            return
+        if not selfupdate.app_dir():
+            message(self, "Not available", "Update & Restart works in the installed SteamOS build. Download the new "
+                                           f"package from {info.get('url') or 'the releases page'}.")
+            return
+        active = self.downloads.active_count()
+        confirm(self, f"Update to {info['latest']}?",
+                (info.get("notes") or "A new version is available.")[:360]
+                + ("\n\nYour API key, settings, profiles and installed mods are kept."
+                   + (f" {active} unfinished download(s) resume after the restart." if active else "")),
+                self.run_update, yes="Update & Restart", no="Later")
+
+    def run_update(self) -> None:
+        from . import selfupdate
+        from .ui.screens import run_async
+        if self.update_busy:
+            return
+        self.update_busy = True
+        info, token = self.update_info, self.settings.github_token
+
+        def progress(done, total):
+            self.update_state = f"Downloading {int(100 * done / total)}%" if total else "Downloading..."
+
+        def ok(_):
+            self.update_busy = False
+            self.update_state = "Restarting..."
+            self.toast("Updated - restarting", "ok", 3)
+            self.call_soon(self.restart)
+
+        def err(e):
+            self.update_busy = False
+            self.update_state = ""
+            from .ui.base import message
+            message(self, "Update failed", f"{e}\n\nNothing was changed.")
+
+        self.update_state = "Downloading..."
+        run_async(self, lambda: selfupdate.perform(info, token, progress=progress), ok, err)
+
+    def restart(self) -> None:
+        """Leave cleanly (queue saved, installs finished), then replace this process with the new version."""
+        from . import selfupdate
+        cmd = selfupdate.restart_command()
+        self.shutdown()
+        try:
+            self.pg.quit()
+        except Exception:  # noqa: BLE001
+            pass
+        log.info("Restarting: %s", cmd)
+        os.execv(cmd[0], cmd)
 
     def set_api_key(self, key: str) -> None:
         from .nexus import NexusClient

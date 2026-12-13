@@ -1146,3 +1146,122 @@ def test_list_screen_pages_and_choose_winner_menu(env):
     gamescreen.GameScreen.choose_winner(fake, issue)
     labels = [i[0] for i in pushed[0].items]
     assert labels[:2] == ["Keep: A", "Keep: B"] and "Show them in Load Order" in labels
+
+
+# ------------------------------------------------------------------ v0.5.4
+def _fake_release(tmp_path, version="9.9.9", payload=b"NEW BINARY"):
+    import hashlib
+    import tarfile
+    pkg = tmp_path / "pkg" / f"DeckNxMods-{version}-steamos-x86_64"
+    (pkg / "DeckNxMods" / "bin").mkdir(parents=True)
+    (pkg / "DeckNxMods" / "DeckNxMods").write_bytes(payload)
+    (pkg / "DeckNxMods" / "bin" / "7zz").write_bytes(b"7z")
+    (pkg / "install.sh").write_text("#!/bin/sh\n")
+    tar = tmp_path / f"{pkg.name}.tar.gz"
+    with tarfile.open(tar, "w:gz") as t:
+        t.add(pkg, arcname=pkg.name)
+    digest = hashlib.sha256(tar.read_bytes()).hexdigest()
+    sha = tmp_path / (tar.name + ".sha256")
+    sha.write_text(f"{digest}  {tar.name}\n")
+    return tar, sha, digest
+
+
+def test_sha256_helpers(tmp_path):
+    from decknxmods import selfupdate
+    f = tmp_path / "x.bin"
+    f.write_bytes(b"hello")
+    good = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+    assert selfupdate.sha256_of(str(f)) == good
+    assert selfupdate.parse_sha_text(f"{good.upper()}  DeckNxMods-1.tar.gz\n") == good
+    assert selfupdate.parse_sha_text(f"{'0' * 64}  other.tar.gz\n{good}  mine.tar.gz\n", "mine.tar.gz") == good
+    selfupdate.verify(str(f), good)
+    with pytest.raises(selfupdate.UpdateError):
+        selfupdate.verify(str(f), "0" * 64)
+    with pytest.raises(selfupdate.UpdateError):
+        selfupdate.parse_sha_text("not a checksum")
+
+
+def test_self_update_replaces_app_but_keeps_user_data(env, tmp_path, monkeypatch):
+    _, config, _, _ = env
+    from decknxmods import selfupdate
+    importlib.reload(selfupdate)
+    tar, sha, digest = _fake_release(tmp_path)
+    s = config.Settings.load()
+    s.api_key, s.github_token = "KEEP-ME-1234567890-ABCDEF", "ghp_token"
+    s.save()
+    os.makedirs(config.INSTALLED_DIR, exist_ok=True)
+    reg = os.path.join(config.INSTALLED_DIR, "stellarblade.json")
+    open(reg, "w").write('{"mods": [], "profiles": {"Lite": {}}}')
+    app = tmp_path / "data" / "app"
+    app.mkdir(parents=True)
+    (app / "DeckNxMods").write_bytes(b"OLD")
+    (app / "stale.so").write_bytes(b"old lib")
+    before_cfg = open(config.SETTINGS_FILE).read()
+    files = {"u1": tar, "u2": sha}
+    monkeypatch.setattr(selfupdate, "download", lambda asset, dest, token="", progress=None:
+                        (open(dest, "wb").write(open(files[asset["url"]], "rb").read()), dest)[1])
+    info = {"latest": "9.9.9", "asset": {"name": tar.name, "url": "u1"}, "sha_asset": {"name": sha.name, "url": "u2"}}
+    selfupdate.perform(info, target=str(app))
+    assert (app / "DeckNxMods").read_bytes() == b"NEW BINARY" and (app / "bin" / "7zz").exists()
+    assert not (app / "stale.so").exists() and not os.path.exists(str(app) + ".old")
+    assert open(config.SETTINGS_FILE).read() == before_cfg                       # API key / token untouched
+    assert open(reg).read() == '{"mods": [], "profiles": {"Lite": {}}}'
+    assert config.Settings.load().api_key == "KEEP-ME-1234567890-ABCDEF"
+
+
+def test_self_update_rejects_bad_checksum_and_changes_nothing(env, tmp_path, monkeypatch):
+    from decknxmods import selfupdate
+    importlib.reload(selfupdate)
+    tar, sha, _ = _fake_release(tmp_path)
+    sha.write_text(f"{'1' * 64}  {tar.name}\n")                                  # wrong digest
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "DeckNxMods").write_bytes(b"OLD")
+    files = {"u1": tar, "u2": sha}
+    monkeypatch.setattr(selfupdate, "download", lambda asset, dest, token="", progress=None:
+                        (open(dest, "wb").write(open(files[asset["url"]], "rb").read()), dest)[1])
+    info = {"latest": "9.9.9", "asset": {"name": tar.name, "url": "u1"}, "sha_asset": {"name": sha.name, "url": "u2"}}
+    with pytest.raises(selfupdate.UpdateError, match="SHA-256"):
+        selfupdate.perform(info, target=str(app))
+    assert (app / "DeckNxMods").read_bytes() == b"OLD"
+    with pytest.raises(selfupdate.UpdateError, match=".sha256"):
+        selfupdate.perform({"latest": "9", "asset": info["asset"], "sha_asset": None}, target=str(app))
+
+
+def test_self_update_refuses_data_folders_and_unsafe_tar(env, tmp_path):
+    _, config, _, _ = env
+    import tarfile
+    from decknxmods import selfupdate
+    importlib.reload(selfupdate)
+    payload = tmp_path / "p"
+    payload.mkdir()
+    (payload / "DeckNxMods").write_bytes(b"x")
+    with pytest.raises(selfupdate.UpdateError):
+        selfupdate.install_payload(str(payload), config.CONFIG_DIR)             # would overwrite the user's config
+    evil = tmp_path / "evil.tar.gz"
+    with tarfile.open(evil, "w:gz") as t:
+        info = tarfile.TarInfo("../escape.txt")
+        info.size = 1
+        import io
+        t.addfile(info, io.BytesIO(b"x"))
+    with pytest.raises(selfupdate.UpdateError):
+        selfupdate._safe_extract(str(evil), str(tmp_path / "out"))
+
+
+def test_release_check_finds_sha_asset(monkeypatch):
+    from decknxmods import updates
+    class R:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self): return {"tag_name": "v9.9.9", "html_url": "u", "body": "notes", "assets": [
+            {"name": "DeckNxMods-9.9.9-steamos-x86_64.tar.gz", "url": "a"},
+            {"name": "DeckNxMods-9.9.9-steamos-x86_64.tar.gz.sha256", "url": "b"}]}
+    monkeypatch.setattr(updates.requests, "get", lambda *a, **k: R())
+    info = updates.check_app_update("o/r")
+    assert info["newer"] and info["asset"]["url"] == "a" and info["sha_asset"]["url"] == "b"
+
+
+def test_install_script_preserves_existing_key():
+    src = open(os.path.join(os.path.dirname(__file__), "..", "packaging", "install.sh"), encoding="utf-8").read()
+    assert "Existing API key preserved" in src and "--ask-key" in src
+    assert "rm -rf" in src and "CONFIG" not in src.split("rm -rf")[1].split("\n")[0]   # only the app folder is replaced

@@ -30,6 +30,17 @@ built-in controls, any number of external pads, or the touch screen alone.
 - **`nxm://` links** - the "Mod Manager Download" button on Nexus (Desktop Mode) hands the file to the running
   app (this is the way to install with a Free account).
 
+### New in 0.5.4
+
+- **In-app updates** - the app checks GitHub Releases (`releases/latest`) at start; when a newer version exists a
+  discreet **Update vX.Y.Z** button appears on the home screen. In *Settings > Diagnostics*:
+  **App updates > Check** and **Update & Restart**. It downloads `DeckNxMods-*-steamos-x86_64.tar.gz` and its `.sha256`,
+  verifies the SHA-256 (a mismatch installs nothing), swaps the app folder `~/.local/share/DeckNxMods/app` atomically
+  (with rollback) and restarts into the new version; unfinished downloads resume. Only available in the installed build.
+- **Your data is never touched** - updates (and `install.sh`) replace only the app folder. `~/.config/DeckNxMods`
+  (API key, GitHub token, settings, game profiles) and the installed-mod registry with mod profiles stay as they are.
+  `install.sh` now keeps an existing API key without asking ("Existing API key preserved"); `--ask-key` asks again.
+
 ### New in 0.5.3
 
 - **Choose Winner** - *Manage > Health*: press A on a conflict card, pick the mod that should win. In games with a load

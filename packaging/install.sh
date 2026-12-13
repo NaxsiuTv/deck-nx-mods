@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # DeckNxMods installer for SteamOS / Linux x86_64.
-# Usage: ./install.sh [--no-steam] [--yes]
+# Usage: ./install.sh [--no-steam] [--yes] [--ask-key]
+# Only the app folder is replaced; ~/.config/DeckNxMods (API key, profiles, registry) is never touched.
 set -euo pipefail
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -15,8 +16,10 @@ STEAM_RESOLUTION="1280x800"
 
 ADD_STEAM=1
 ASSUME_YES=0
+ASK_KEY=0
 for arg in "$@"; do
   case "$arg" in
+    --ask-key) ASK_KEY=1 ;;
     --no-steam) ADD_STEAM=0 ;;
     --yes|-y) ASSUME_YES=1 ;;
   esac
@@ -71,7 +74,9 @@ command -v xdg-mime >/dev/null && xdg-mime default decknxmods.desktop x-scheme-h
 have_key=0
 [[ -f "$SETTINGS" ]] && grep -Eq '"api_key"[[:space:]]*:[[:space:]]*"[^"]{8,}"' "$SETTINGS" && have_key=1
 API_KEY="${DECKNXMODS_API_KEY:-}"
-if [[ -z "$API_KEY" && $ASSUME_YES -eq 0 && -t 0 ]]; then
+if [[ -z "$API_KEY" && $have_key -eq 1 && $ASK_KEY -eq 0 ]]; then
+  say "Existing API key preserved (change it in DeckNxMods: Settings > Account & API, or run install.sh --ask-key)"
+elif [[ -z "$API_KEY" && $ASSUME_YES -eq 0 && -t 0 ]]; then
   echo
   echo "Paste your Nexus Mods API key and press Enter."
   echo "(Get it at https://next.nexusmods.com/settings/api-keys - 'Personal API Key')"
@@ -98,8 +103,6 @@ if [[ -n "$API_KEY" ]]; then
   else
     echo "The key was not saved. You can paste it in the app: Settings > Account & API."
   fi
-elif [[ $have_key -eq 1 ]]; then
-  say "Keeping the saved API key"
 fi
 unset API_KEY
 

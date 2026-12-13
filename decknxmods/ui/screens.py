@@ -254,6 +254,13 @@ class HomeScreen(Screen):
         db = pygame.Rect(sb.x - 10 - (gfx.text_size(label, 17, True)[0] + 36), sb.y,
                          gfx.text_size(label, 17, True)[0] + 36, gfx.BTN_H)
         _small_button(self, surf, db, label, self.open_downloads, size=17)
+        if self.app.update_available:                       # discreet: only when a newer release exists
+            ub = pygame.Rect(db.x - 10 - 190, sb.y, 190, gfx.BTN_H)
+            gfx.rrect(surf, gfx.ACCENT_DIM, ub, 12)
+            gfx.rrect(surf, gfx.ACCENT, ub, 12, width=2)
+            gfx.text(surf, f"Update v{self.app.update_info['latest']}", ub.center, 17, (255, 255, 255), bold=True,
+                     anchor="center")
+            self.add_hit(ub, self.app.confirm_update)
 
         top = CONTENT_TOP + 14
         gfx.section_title(surf, "Your games", (40, top), 24)
@@ -885,6 +892,14 @@ class SettingsScreen(Screen):
                           "~/Downloads/DeckNxMods-backup-<date>.zip (mod files are not included)."),
                 dict(kind="button", label="Import Backup", button="Import", fn=self.import_backup,
                      desc="Restores a backup zip. Your current API key can be kept."),
+                dict(kind="button", label="App updates", button="Check",
+                     value=self._update_text(), color=gfx.OK if self.app.update_available else gfx.DIM,
+                     fn=self.app.check_update, desc="Checks GitHub Releases for a newer DeckNxMods. "
+                     "Your API key and all data in ~/.config/DeckNxMods are never touched by an update."),
+                dict(kind="button", label="Update & Restart", button="Update", fn=self._do_update,
+                     value=("v" + self.app.update_info["latest"] + " ready") if self.app.update_available else "",
+                     color=gfx.OK, desc="Downloads the new release, verifies its SHA-256, installs it and "
+                     "restarts DeckNxMods."),
                 dict(kind="info", label="Version", value=f"{APP_NAME} {__version__}", button="About",
                      fn=self.about, desc="Data folder: " + config.DATA_DIR),
             ]),
@@ -1117,6 +1132,20 @@ class SettingsScreen(Screen):
         self.app.push(KeyboardDialog(self.app, "Extra Steam library path",
                                      ", ".join(self.app.settings.extra_library_paths), done,
                                      placeholder="/run/media/deck/SD/SteamLibrary"))
+
+    def _update_text(self) -> str:
+        a = self.app
+        if a.update_state:
+            return a.update_state
+        if a.update_available:
+            return f"v{__version__} -> v{a.update_info['latest']} available"
+        return f"v{__version__}" + (" - up to date" if a.update_info else "")
+
+    def _do_update(self):
+        if self.app.update_available:
+            self.app.confirm_update()
+        else:
+            self.app.toast("No newer version - press Check first", "info")
 
     def _nxm_ok(self) -> bool:
         if getattr(self, "_nxm_cache", None) is None:          # one xdg-mime query, not one per frame

@@ -88,8 +88,9 @@ def check_app_update(repo: str, token: str = "") -> dict:
     data = r.json()
     tag = (data.get("tag_name") or "").lstrip("vV")
     asset = next((a for a in data.get("assets", []) if a.get("name", "").endswith(".tar.gz")), None)
+    sha = next((a for a in data.get("assets", []) if asset and a.get("name") == asset["name"] + ".sha256"), None)
     return {"latest": tag, "newer": newer_version(tag, __version__), "url": data.get("html_url", ""),
-            "asset": asset, "notes": (data.get("body") or "").strip()[:600]}
+            "asset": asset, "sha_asset": sha, "notes": (data.get("body") or "").strip()[:600]}
 
 
 def download_app_asset(asset: dict, token: str = "", directory: str | None = None, progress=None) -> str:
