@@ -1713,8 +1713,12 @@ def test_footer_pill_text_is_centred_in_compact_mode():
     from decknxmods.ui import gfx
     from decknxmods.ui.base import Screen
     hints = [("A", "Resolve / Fix"), ("X", "Enable / disable all"), ("Y", "View Mod / more"), ("MENU", "Options")]
-    pills, total = Screen.footer_layout(hints, 720)
-    assert total <= 720 - 48 and all(len(p) == 7 for p in pills)
+    full_total = Screen.footer_layout(hints, 10 ** 6)[1]
+    smallest = Screen.footer_layout(hints, 0)[1]                      # nothing fits: the most compact layout
+    assert smallest < full_total
+    width = smallest + 48 + 5                                         # font independent: only compact mode fits
+    pills, total = Screen.footer_layout(hints, width)
+    assert total <= width - 48 and total < full_total and all(len(p) == 7 for p in pills)
     for btn, label, gw, pw, fs, pad, gap in pills:                     # equal padding left and right of the content
         assert pw == pad + gw + gap + gfx.ink_size(label, fs, True)[0] + pad
 
