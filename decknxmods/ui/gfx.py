@@ -394,7 +394,7 @@ def brand_ink(name: str, ink_h: int):
             if box:
                 r = box[0].unionall(box[1:])
                 src = src.subsurface(r).copy()
-            if src.get_height() > ink_h:
+            if src.get_height() != ink_h:
                 k = ink_h / src.get_height()
                 src = pygame.transform.smoothscale(src, (max(1, round(src.get_width() * k)), ink_h))
             img = src
@@ -402,6 +402,19 @@ def brand_ink(name: str, ink_h: int):
             img = None
         _BRAND[key] = img
     return _BRAND[key]
+
+
+def draw_brand_ink(surf, name: str, ink_h: int, center) -> "pygame.Rect | None":
+    """Blit a brand image so its visible artwork is `ink_h` LOGICAL px tall and centred on the LOGICAL point `center`.
+
+    Like every other widget it honours SCALE (a window bigger than 1280x800 gets a bigger logo at the same relative
+    place). The logical size is below the source's native size on the Deck (scale 1), so nothing is upscaled there."""
+    img = brand_ink(name, S(ink_h))
+    if img is None:
+        return None
+    r = img.get_rect(center=P(center))
+    surf.blit(img, r)
+    return r
 
 
 def glyph_surface(label: str, size: int = 30) -> pygame.Surface:

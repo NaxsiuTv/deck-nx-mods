@@ -4,7 +4,7 @@
 
 Nothing is ever stretched: logos are only copied 1:1 or scaled DOWN (smooth). Wide / tall canvases get the dark
 textured background extended by mirror-tiling a text-free strip of the source, and the artwork is pasted on with a
-feathered edge so no seam is visible. Outputs: decknxmods/data/brand/*.png (shipped with the app) and
+feathered edge so no seam is visible. Outputs (all but hero.png): decknxmods/data/brand/*.png (shipped with the app) and
 docs/banner.png (README).
 """
 from __future__ import annotations
@@ -109,9 +109,8 @@ def main() -> int:
     paste(header, both[35:465], 460, 215)
     save(header, os.path.join(OUT, "header.png"))
 
-    hero = background(both, 1920, 620)                                             # Steam hero (artwork sits on top)
-    paste(hero, both[35:465], 1500, 310)
-    save(hero, os.path.join(OUT, "hero.png"))
+    # hero.png is NOT generated: it is the hand-made 1920x620 artwork (synthwave grid + Steam Deck outline) and must
+    # never be overwritten by this script. Edit decknxmods/data/brand/hero.png directly.
 
     logo = cutout(both)                                                            # transparent logo, native size
     save(logo, os.path.join(OUT, "logo.png"))

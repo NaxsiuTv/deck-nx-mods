@@ -41,6 +41,12 @@ built-in controls, any number of external pads, or the touch screen alone.
 - **`nxm://` links** - the "Mod Manager Download" button on Nexus (Desktop Mode) hands the file to the running
   app (this is the way to install with a Free account).
 
+### New in 0.5.13.2
+
+- **Hero artwork** - the Steam library hero is now the synthwave Steam Deck artwork.
+- **Home header** - the DECKNXMODS wordmark is truly centred at every window size (it now follows the UI scale like the
+  buttons), on the same midline as Exit and Downloads.
+
 ### New in 0.5.13.1
 
 - **Home header** - the DECKNXMODS wordmark is centred in the header, on the same centreline as Exit and Downloads, and

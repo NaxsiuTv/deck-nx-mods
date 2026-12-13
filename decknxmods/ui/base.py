@@ -132,9 +132,9 @@ class Screen:
         gfx.text(surf, back_label, back.center, 26 if back_label == "<" else 20, gfx.TEXT, bold=True, anchor="center")
         self.add_hit(back.inflate(8, 8), self.go_back)
         x = back.right + 20
-        mark = gfx.brand_ink("wordmark.png", WORDMARK_H) if brand else None
-        if mark is not None:                                                   # DECKNXMODS neon wordmark, centred
-            surf.blit(mark, mark.get_rect(center=(W // 2, HEADER_H // 2)))
+        self.mark_rect = gfx.draw_brand_ink(surf, "wordmark.png", WORDMARK_H, (W // 2, HEADER_H // 2)) if brand else None
+        if self.mark_rect is not None:                                         # DECKNXMODS neon wordmark, centred
+            pass
         elif subtitle:
             gfx.text(surf, title, (x, 8), 28, gfx.TEXT, bold=True, max_w=W - x - 440)
             gfx.text(surf, subtitle, (x, 46), 16, gfx.DIM, max_w=W - x - 440)

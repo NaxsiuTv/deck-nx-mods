@@ -2769,17 +2769,18 @@ def test_four_part_release_versions_compare_correctly():
     assert not n("0.5.13", "0.5.13.1") and not n("0.5.13.1", "0.5.13.1") and not n("v0.5.13.0", "0.5.13")
 
 
-def test_version_is_0_5_13_1():
+def test_version_is_0_5_13_2():
     from decknxmods import __version__
-    assert __version__ == "0.5.13.1"
+    assert __version__ == "0.5.13.2"
 
 
-def _home_for_layout(update: bool):
+def _home_for_layout(update: bool, scale: float = 1.0):
     import pygame
     from types import SimpleNamespace
-    from decknxmods.ui import screens
+    from decknxmods.ui import gfx, screens
     pygame.init()
-    pygame.display.set_mode((1280, 800))
+    pygame.display.set_mode((int(1280 * scale), int(800 * scale)))
+    gfx.set_scale(scale)
     app = SimpleNamespace(update_info={"newer": True, "latest": "0.5.14"} if update else None, games=[],
                           update_available=update,
                           settings=SimpleNamespace(api_key="", nexus_user="", nexus_premium=False, show_hints=True,
@@ -2790,30 +2791,48 @@ def _home_for_layout(update: bool):
     home.app, home.t, home.hits, home.hdr_focus, home.counts, home.detected = app, 0.0, [], False, {}, {}
     home.grid = screens.ScrollGrid(3, 292, 24, 500)
     home.add_hit = lambda r, fn: home.hits.append((r, fn))
-    home.draw(pygame.Surface((1280, 800)))
+    home.draw(pygame.Surface((int(1280 * scale), int(800 * scale))))
     return home
 
 
-def test_home_header_wordmark_is_centred_large_and_clear_of_buttons(monkeypatch):
+@pytest.mark.parametrize("scale", [1.0, 1.5, 1.25])
+def test_home_header_wordmark_is_truly_centred_at_any_window_size(monkeypatch, scale):
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
-    import pygame
     from decknxmods.ui import base, gfx
-    home = _home_for_layout(update=True)
-    mark = gfx.brand_ink("wordmark.png", base.WORDMARK_H)
-    assert 40 <= mark.get_height() <= 44 and mark.get_height() <= pygame.image.load(
-        __import__("decknxmods.art", fromlist=["x"]).brand_path("wordmark.png")).get_height()   # never upscaled
-    rect = mark.get_rect(center=(gfx.W // 2, gfx.HEADER_H // 2))
-    assert rect.centerx == 640 and rect.centery == gfx.HEADER_H // 2
-    exit_btn = min((r for r, _ in home.hits if r.x < 40), key=lambda r: r.x)       # back / Exit
-    down = max((r for r, _ in home.hits if r.y < gfx.HEADER_H), key=lambda r: r.x)  # Downloads: right-most
-    ub = home.update_rect
-    assert exit_btn.centery == down.centery == ub.centery == gfx.HEADER_H // 2        # one shared centreline
-    assert exit_btn.right < rect.left and down.left > rect.right                      # logo overlaps nothing
-    assert down.left - ub.right == 12                                                 # Update sits 12px left of Downloads
-    assert home.update_rect.left > rect.right + 10                                                  # clear of the logo
+    try:
+        for update in (True, False):
+            home = _home_for_layout(update=update, scale=scale)
+            m = home.mark_rect                                              # physical px
+            assert m is not None
+            cx, cy = m.centerx / scale, m.centery / scale                   # back to logical 1280x800
+            assert abs(cx - 640) <= 2, f"wordmark centre x {cx} (update={update}, scale={scale})"
+            assert 40 <= m.height / scale <= 44.5                           # large, readable
+            exit_btn = min((r for r, _ in home.hits if r.x < 40), key=lambda r: r.x)
+            down = max((r for r, _ in home.hits if r.y < gfx.HEADER_H), key=lambda r: r.x)
+            assert abs(cy - exit_btn.centery) <= 2 and abs(cy - down.centery) <= 2     # shared vertical midline
+            assert m.top / scale >= 12                                       # comfortable padding from the window edge
+            assert exit_btn.right < m.left / scale - 8 and down.left > m.right / scale + 8
+            if update:
+                ub = home.update_rect
+                assert down.left - ub.right == 12 and ub.left > m.right / scale + 10
+                assert abs(ub.centery - cy) <= 2
+    finally:
+        gfx.set_scale(1.0)
 
 
 def test_home_header_without_update_has_no_button_and_same_logo_position(monkeypatch):
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
     home = _home_for_layout(update=False)
     assert home.update_rect is None
+
+
+def test_hero_is_the_handmade_artwork_and_generator_never_overwrites_it():
+    import pathlib, pygame
+    root = pathlib.Path(__file__).resolve().parent.parent
+    hero = root / "decknxmods" / "data" / "brand" / "hero.png"
+    assert pygame.image.load(str(hero)).get_size() == (1920, 620)
+    gen = (root / "tools" / "make_brand.py").read_text(encoding="utf-8")
+    assert not any("hero.png" in l and "save(" in l for l in gen.splitlines())
+    assert not (root / "arthero.jpeg").exists() and not (root / "assets" / "brand" / "arthero.jpeg").exists()
+    for n in ("logo", "header", "cover", "icon", "icon-64", "wordmark"):
+        assert (root / "decknxmods" / "data" / "brand" / f"{n}.png").is_file()
