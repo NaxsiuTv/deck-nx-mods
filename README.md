@@ -41,6 +41,13 @@ built-in controls, any number of external pads, or the touch screen alone.
 - **`nxm://` links** - the "Mod Manager Download" button on Nexus (Desktop Mode) hands the file to the running
   app (this is the way to install with a Free account).
 
+### New in 0.5.13.3
+
+- **Witcher 3: "Mod Verification" fixes** - Install and Fix / Fix all hoist `content/` and `scripts/` that are buried
+  inside `mods/modX/Mods/modX/...` or an archive subfolder up to `mods/modX/`, and remove empty or readme-only
+  `mod*` stub folders. Health shows a red *Malformed mod folders* issue for them.
+- **Less conflict noise** - `metadata.store` and `blob*.bundle` container files are no longer reported as conflicts.
+
 ### New in 0.5.13.2
 
 - **Hero artwork** - the Steam library hero is now the synthwave Steam Deck artwork.
