@@ -205,6 +205,12 @@ class ModManager:
                 "vanilla": raw.get("vanilla", []) if vanilla is None else vanilla,
                 "collections": raw.get("collections", {}), "profiles": raw.get("profiles", {}),
                 "rules": raw.get("rules", [])}
+        try:                                    # remembered so the game can be re-registered if the library is lost
+            gp = game.install_dir(self.settings.extra_library_paths) or raw.get("game_path", "")
+        except Exception:  # noqa: BLE001
+            gp = raw.get("game_path", "")
+        if gp:
+            data["game_path"] = gp
         self._cache.pop(path, None)
         config.atomic_write_json(path, data)
 

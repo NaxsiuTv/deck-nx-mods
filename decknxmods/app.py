@@ -133,7 +133,24 @@ class App:
 
     def reload_games(self) -> None:
         from .games import load_games
+        from .games import recover_installed
         self.games = load_games(self.settings.extra_library_paths, self.settings.show_all_games)
+        try:
+            found, libs = recover_installed(self.games, self.settings.extra_library_paths)
+            if found:
+                log.info("Recovered games from installed/*.json: %s", ", ".join(g.id for g in found))
+                if libs:
+                    self.settings.extra_library_paths = list(self.settings.extra_library_paths) + libs
+                    self.settings.save()
+                self.games = load_games(self.settings.extra_library_paths, self.settings.show_all_games)
+                have = {g.id: g for g in self.games}
+                for g in found:
+                    if g.id in have:
+                        have[g.id].game_path = have[g.id].game_path or g.game_path
+                    else:
+                        self.games.append(g)
+        except Exception as e:  # noqa: BLE001 - recovery must never block startup
+            log.info("Game recovery failed: %s", e)
 
     def library_paths(self) -> list[str]:
         from . import steam

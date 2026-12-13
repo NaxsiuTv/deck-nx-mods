@@ -30,6 +30,14 @@ built-in controls, any number of external pads, or the touch screen alone.
 - **`nxm://` links** - the "Mod Manager Download" button on Nexus (Desktop Mode) hands the file to the running
   app (this is the way to install with a Free account).
 
+### New in 0.5.7
+
+- **Self-update fix** - the updater now finds the app folder inside the two-level release archive
+  (`DeckNxMods-<ver>-steamos-x86_64/DeckNxMods/`), so the new version actually replaces the old one.
+- **Settings are safe** - `settings.json.bak` is written before every save / update and used if the file is damaged.
+- **Game recovery** - games with an `installed/<game>.json` registry are re-added on startup (and their library
+  folder remembered) if they vanished from the home screen.
+
 ### New in 0.5.6
 
 - **Settings > Updates & About** - version, update check, **Update & Restart** and the data folder moved out of

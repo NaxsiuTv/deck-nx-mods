@@ -77,10 +77,21 @@ def _safe_extract(tar_path: str, dest: str) -> None:
 
 
 def find_payload(extracted: str) -> str:
-    """The folder that contains the DeckNxMods executable (package root / DeckNxMods)."""
+    """The folder holding the DeckNxMods executable and its ``_internal/``.
+
+    Release tarballs nest it two levels deep (``DeckNxMods-<ver>-steamos-x86_64/DeckNxMods/``); both wrapper
+    levels are stripped. The shallowest folder containing the executable wins, preferring one with ``_internal``.
+    """
+    best = None                                     # (score, depth, path)
     for root, dirs, files in os.walk(extracted):
-        if EXE in files and os.path.basename(root) == EXE:
-            return root
+        if EXE not in files:
+            continue
+        depth = os.path.relpath(root, extracted).count(os.sep)
+        key = (0 if "_internal" in dirs else 1, depth)
+        if best is None or key < best[0]:
+            best = (key, root)
+    if best:
+        return best[1]
     raise UpdateError("The package does not contain the DeckNxMods application folder.")
 
 
@@ -140,6 +151,7 @@ def perform(info: dict, token: str = "", target: str | None = None, progress=Non
     asset, sha_asset = info.get("asset"), info.get("sha_asset")
     if not asset or not sha_asset:
         raise UpdateError("This release has no package with a .sha256 file - it cannot be verified.")
+    config.backup_settings()                                # settings.json.bak before anything is replaced
     work = tempfile.mkdtemp(prefix="update-", dir=config.DATA_DIR if os.path.isdir(config.DATA_DIR) else None)
     try:
         tar_path = download(asset, os.path.join(work, asset["name"]), token, progress)

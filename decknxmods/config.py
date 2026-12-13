@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import tempfile
 from dataclasses import asdict, dataclass, field
@@ -93,6 +94,15 @@ def read_json(path: str, default):
         return default
 
 
+def backup_settings() -> None:
+    """Copy settings.json to settings.json.bak (only when the current file is valid JSON)."""
+    if isinstance(read_json(SETTINGS_FILE, None), dict):
+        try:
+            shutil.copy2(SETTINGS_FILE, SETTINGS_FILE + ".bak")
+        except OSError:
+            pass
+
+
 LANGUAGES = ["", "English", "Polish", "German", "French", "Spanish", "Russian", "Italian",
              "Portuguese", "Chinese", "Japanese", "Korean"]
 BANDWIDTH_STEPS_KB = [0, 512, 1024, 2048, 5120, 10240, 20480]
@@ -139,7 +149,9 @@ class Settings:
 
     @classmethod
     def load(cls) -> "Settings":
-        raw = read_json(SETTINGS_FILE, {})
+        raw = read_json(SETTINGS_FILE, None)
+        if not isinstance(raw, dict):                       # missing/corrupt -> fall back to the last backup
+            raw = read_json(SETTINGS_FILE + ".bak", {})
         s = cls()
         if isinstance(raw, dict):
             if raw.get("show_adult") is True and "adult_mode" not in raw:   # v0.1 migration
@@ -158,4 +170,5 @@ class Settings:
 
     def save(self) -> None:
         # Contains the personal API key / token -> keep it readable only by the user.
+        backup_settings()
         atomic_write_json(SETTINGS_FILE, asdict(self), private=True)

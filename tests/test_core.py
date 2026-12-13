@@ -1467,3 +1467,83 @@ def test_download_row_and_empty_search_logic(env):
     assert gamescreen.GameScreen._row_mod_ref(fake, {"kind": "hist", "mod_id": 7, "name": "H"}) == (7, "H", "")
     assert gamescreen.GameScreen._row_mod_ref(
         fake, {"kind": "file", "meta": {"mod_id": 9, "name": "F"}}) == (9, "F", "")
+
+
+def test_selfupdate_two_level_tarball(env, tmp_path):
+    import tarfile
+    from decknxmods import selfupdate
+    src = tmp_path / "src"
+    top = src / "DeckNxMods-0.5.7-steamos-x86_64"
+    inner = top / "DeckNxMods"
+    (inner / "_internal").mkdir(parents=True)
+    (inner / "bin").mkdir()
+    (inner / "DeckNxMods").write_text("new-binary")
+    (inner / "_internal" / "lib.so").write_text("x")
+    (inner / "bin" / "7zz").write_text("7z")
+    (top / "install.sh").write_text("#!/bin/sh")
+    (top / "README.md").write_text("r")
+    tgz = tmp_path / "pkg.tar.gz"
+    with tarfile.open(tgz, "w:gz") as t:
+        t.add(top, arcname=top.name)
+    ex = tmp_path / "x"
+    ex.mkdir()
+    selfupdate._safe_extract(str(tgz), str(ex))
+    payload = selfupdate.find_payload(str(ex))
+    assert payload.endswith(os.path.join(top.name, "DeckNxMods"))
+    target = tmp_path / "app"
+    target.mkdir()
+    (target / "DeckNxMods").write_text("old-binary")
+    (target / "queue.json").write_text("{}")
+    selfupdate.install_payload(payload, str(target))
+    assert (target / "DeckNxMods").read_text() == "new-binary"
+    assert (target / "_internal" / "lib.so").is_file() and (target / "bin" / "7zz").is_file()
+    assert not (target / "install.sh").exists()
+    assert (target / "queue.json").is_file()
+    if os.name == "posix":
+        assert os.access(target / "DeckNxMods", os.X_OK) and os.access(target / "bin" / "7zz", os.X_OK)
+
+
+def test_settings_backup_and_fallback(env):
+    _, config, _, _ = env
+    s = config.Settings()
+    s.extra_library_paths = ["/run/media/x/steamapps"]
+    s.github_token = "tok"
+    s.save()
+    s.save()                                                  # second save creates the .bak
+    assert os.path.isfile(config.SETTINGS_FILE + ".bak")
+    with open(config.SETTINGS_FILE, "w") as fh:
+        fh.write("{broken")
+    again = config.Settings.load()
+    assert again.extra_library_paths == ["/run/media/x/steamapps"] and again.github_token == "tok"
+
+
+def test_recover_games_from_installed_registry(env):
+    import json
+    tmp, config, games, mm = env
+    lib = tmp / "SD" / "steamapps"
+    game_dir = lib / "common" / "Stellar Blade"
+    game_dir.mkdir(parents=True)
+    with open(os.path.join(config.INSTALLED_DIR, "stellarblade.json"), "w") as fh:
+        json.dump({"mods": [], "game_path": str(game_dir)}, fh)
+    with open(os.path.join(config.INSTALLED_DIR, "witcher3.json"), "w") as fh:
+        json.dump({"mods": [], "game_path": str(tmp / "gone")}, fh)       # missing folder -> ignored
+    loaded = games.load_games([])
+    assert next(g for g in loaded if g.id == "stellarblade").install_dir([]) is None
+    found, libs = games.recover_installed(loaded, [])
+    assert [g.id for g in found] == ["stellarblade"]
+    assert found[0].install_dir() == str(game_dir)
+    assert libs == [str(lib)]
+    again = games.load_games(libs)
+    assert next(g for g in again if g.id == "stellarblade").install_dir(libs)
+    assert games.recover_installed(again, libs)[0] == []
+
+
+def test_registry_remembers_game_path(env):
+    tmp, config, games, mm = env
+    d = tmp / "G"
+    d.mkdir()
+    g = games.GameProfile.from_dict({"id": "zz", "name": "ZZ", "nexus_domain": "zz", "mod_path": "mods",
+                                     "game_path": str(d)})
+    m = mm.ModManager(config.Settings())
+    m._save(g, [])
+    assert config.read_json(os.path.join(config.INSTALLED_DIR, "zz.json"), {}).get("game_path") == str(d)

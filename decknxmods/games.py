@@ -124,6 +124,49 @@ def load_games(extra_paths: list | None = None, show_all: bool = False) -> list[
     return list(games.values())
 
 
+def recover_installed(games: list[GameProfile], extra_paths: list | None = None) -> tuple[list[GameProfile], list[str]]:
+    """Re-register games that have an ``installed/<id>.json`` registry but are missing or undetected.
+
+    Uses the ``game_path`` stored in the registry. A listed game whose folder cannot be found gets its `game_path`
+    set in place; a game absent from `games` is returned as a new profile. Returns (recovered profiles,
+    library folders to remember). Nothing is written here; the caller persists the library folders.
+    """
+    by_id = {g.id: g for g in games}
+    known = {g.id: g for g in catalog_games()}
+    known.update({g.id: g for g in _load_file(config.data_path("games.json"), builtin=True)})
+    recovered, libs = [], []
+    try:
+        names = sorted(os.listdir(config.INSTALLED_DIR))
+    except OSError:
+        return recovered, libs
+    have_libs = [os.path.abspath(os.path.expanduser(p)) for p in extra_paths or []]
+    for fn in names:
+        if not fn.endswith(".json"):
+            continue
+        gid = fn[:-5]
+        existing = by_id.get(gid)
+        if existing is not None and existing.install_dir(extra_paths):
+            continue
+        raw = config.read_json(os.path.join(config.INSTALLED_DIR, fn), {})
+        path = raw.get("game_path") if isinstance(raw, dict) else ""
+        if not path or not os.path.isdir(os.path.expanduser(path)) or (existing is None and gid not in known):
+            continue
+        if existing is not None:
+            existing.game_path = path
+            g = existing
+        else:
+            g = GameProfile.from_dict(known[gid].to_dict(), builtin=known[gid].builtin)
+            g.catalog = False
+            g.game_path = path
+        recovered.append(g)
+        parent = os.path.dirname(os.path.abspath(path))
+        if os.path.basename(parent) == "common":
+            lib = os.path.dirname(parent)
+            if lib not in have_libs and lib not in libs:
+                libs.append(lib)
+    return recovered, libs
+
+
 def _detect_engines(games: dict, extra_paths) -> None:
     """Look inside installed games: recognise the engine and fix guessed mod folders (see engine.py)."""
     from . import engine
