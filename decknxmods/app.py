@@ -692,7 +692,9 @@ def main(argv: list[str] | None = None) -> int:
         art_dir = os.path.join(config.DATA_DIR, "art")
         art.export_art(art_dir)
         exe = os.path.abspath(sys.executable if getattr(sys, "frozen", False) else sys.argv[0])
-        print(f"Steam artwork refreshed ({steam_shortcuts.refresh_art(exe, art_dir)} file(s))")
+        n = steam_shortcuts.refresh_art(exe, art_dir)
+        icon = art.refresh_desktop_icon(art_dir)
+        print(f"Steam artwork refreshed ({n} file(s)); desktop icon {'refreshed' if icon else 'not installed'}")
         return 0
     if args.add_to_steam:
         os.environ.setdefault("SDL_VIDEODRIVER", "dummy")

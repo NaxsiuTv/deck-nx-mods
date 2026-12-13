@@ -2691,3 +2691,71 @@ def test_build_config_bundles_brand_assets():
     assert "brand" not in ignore and "*.png" not in ignore              # the assets are tracked, not ignored
     for n in ("icon", "icon-64", "cover", "header", "hero", "logo", "wordmark"):
         assert (root / "decknxmods" / "data" / "brand" / f"{n}.png").is_file()
+
+
+# ------------------------------------------------------------------ in-app update refreshes the artwork
+def _perform_with_fake_release(env, tmp_path, monkeypatch):
+    _, config, _, _ = env
+    from decknxmods import selfupdate
+    importlib.reload(selfupdate)
+    tar, sha, _digest = _fake_release(tmp_path)
+    app = tmp_path / "data" / "app"
+    app.mkdir(parents=True)
+    (app / "DeckNxMods").write_bytes(b"OLD")
+    files = {"u1": tar, "u2": sha}
+    monkeypatch.setattr(selfupdate, "download", lambda asset, dest, token="", progress=None:
+                        (open(dest, "wb").write(open(files[asset["url"]], "rb").read()), dest)[1])
+    info = {"latest": "9.9.9", "asset": {"name": tar.name, "url": "u1"}, "sha_asset": {"name": sha.name, "url": "u2"}}
+    return selfupdate, info, app
+
+
+def test_perform_runs_the_new_app_to_refresh_steam_art_after_the_swap(env, tmp_path, monkeypatch):
+    selfupdate, info, app = _perform_with_fake_release(env, tmp_path, monkeypatch)
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append((cmd, kw, (app / "DeckNxMods").read_bytes()))     # what is on disk at that moment
+        return type("R", (), {"returncode": 0, "stdout": "Steam artwork refreshed (5 file(s))"})()
+
+    monkeypatch.setattr(selfupdate.subprocess, "run", fake_run)
+    assert selfupdate.perform(info, target=str(app)) == str(app)
+    assert len(calls) == 1
+    cmd, kw, exe_bytes = calls[0]
+    assert cmd == [str(app / "DeckNxMods"), "--refresh-steam-art"]
+    assert exe_bytes == b"NEW BINARY"                                  # runs AFTER the new files are in place
+    assert kw["timeout"] <= 60 and kw["env"]["SDL_VIDEODRIVER"] == "dummy"
+
+
+@pytest.mark.parametrize("failure", ["oserror", "timeout", "exit1"])
+def test_artwork_refresh_failure_never_aborts_the_update(env, tmp_path, monkeypatch, failure):
+    import subprocess
+    selfupdate, info, app = _perform_with_fake_release(env, tmp_path, monkeypatch)
+
+    def fake_run(cmd, **kw):
+        if failure == "oserror":
+            raise FileNotFoundError("no such executable")
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(cmd, 45)
+        return type("R", (), {"returncode": 1, "stdout": "Steam userdata folder not found"})()
+
+    monkeypatch.setattr(selfupdate.subprocess, "run", fake_run)
+    assert selfupdate.perform(info, target=str(app)) == str(app)         # update still succeeds
+    assert (app / "DeckNxMods").read_bytes() == b"NEW BINARY"
+    assert selfupdate.refresh_branding(str(app)) is False
+
+
+def test_refresh_steam_art_cli_handles_missing_steam_and_refreshes_desktop_icon(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    from decknxmods import art, steam_shortcuts as sc
+    monkeypatch.setattr(sc, "userdata_config_dirs", lambda: [])          # Steam not installed
+    out = tmp_path / "art"
+    art.export_art(str(out))
+    assert sc.refresh_art("/x/DeckNxMods", str(out)) == 0                # nothing to do, no exception
+    assert art.refresh_desktop_icon(str(out)) is False                   # no menu entry: nothing is created
+    assert not os.path.exists(art.desktop_icon_path())
+    icon = tmp_path / "xdg" / "icons" / "hicolor" / "256x256" / "apps" / "decknxmods.png"
+    icon.parent.mkdir(parents=True)
+    icon.write_bytes(b"OLD ICON")
+    assert art.refresh_desktop_icon(str(out)) is True
+    assert icon.read_bytes() == (out / "icon.png").read_bytes() and not list(icon.parent.glob("*.tmp"))

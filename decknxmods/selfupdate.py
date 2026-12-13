@@ -9,6 +9,7 @@ import hashlib
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -143,6 +144,27 @@ def download(asset: dict, dest: str, token: str = "", progress=None) -> str:
     return dest
 
 
+def refresh_branding(target: str, timeout: float = 45) -> bool:
+    """Run the NEW app once (`--refresh-steam-art`) so the Steam library artwork and the menu icon match the new
+    version - the running process still holds the old files, the new executable has the new artwork and logic.
+
+    Best effort by design: no Steam, no shortcut yet, a missing executable, a crash or a timeout are logged and
+    swallowed; an update must never fail or hang because of artwork."""
+    exe = os.path.join(target, EXE)
+    try:
+        env = dict(config.clean_env(), SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
+        r = subprocess.run([exe, "--refresh-steam-art"], env=env, cwd=target, timeout=timeout,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        if r.returncode != 0:
+            log.warning("Artwork refresh exited with %s: %s", r.returncode, (r.stdout or "").strip()[-300:])
+            return False
+        log.info("Artwork refresh: %s", (r.stdout or "").strip()[-200:])
+        return True
+    except Exception as e:  # noqa: BLE001 - includes OSError, TimeoutExpired
+        log.warning("Artwork refresh skipped: %s", e)
+        return False
+
+
 def perform(info: dict, token: str = "", target: str | None = None, progress=None) -> str:
     """Download + verify + install the release described by updates.check_app_update(). Returns the app folder."""
     target = target or app_dir()
@@ -163,6 +185,7 @@ def perform(info: dict, token: str = "", target: str | None = None, progress=Non
         _safe_extract(tar_path, ex)
         install_payload(find_payload(ex), target)
         log.info("Updated the app folder %s to %s", target, info.get("latest"))
+        refresh_branding(target)                            # Steam grid artwork + menu icon, never blocks the update
         return target
     finally:
         shutil.rmtree(work, ignore_errors=True)
