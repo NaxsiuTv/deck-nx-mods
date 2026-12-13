@@ -30,6 +30,18 @@ built-in controls, any number of external pads, or the touch screen alone.
 - **`nxm://` links** - the "Mod Manager Download" button on Nexus (Desktop Mode) hands the file to the running
   app (this is the way to install with a Free account).
 
+### New in 0.5.1
+
+- **Mod Profiles** - *Manage > My Mods > Profiles* (or Options): save the current enabled / disabled mods and their load
+  order under a name (Default, Performance, Full Pack...), switch with one tap, update or delete profiles.
+- **Install from file** - a button in *Downloads*: a touch / controller file browser (starts in `~/Downloads`, folders,
+  `.zip` / `.7z` / `.rar` only, Y shows all files). The archive uses the normal installer, FOMOD wizard included.
+- **Engine detection** - for installed games the folder is inspected: Unreal (`<Project>/Content/Paks/~mods`, a
+  `LogicMods` folder is reported in *Show paths*), Unity (`BepInEx/plugins`) and RE Engine (`natives/STM`). It only
+  replaces a guessed mods folder that does not exist yet; a working setup is never changed.
+- **Export mod list** - *My Mods > Export mod list* writes `~/Downloads/<game>_modlist.txt` (order, Enabled / Disabled,
+  version, Nexus ID and link) for crash reports or sharing.
+
 ### New in 0.5.0
 
 - **Browse** - one page: a search bar, a horizontal *Collections* carousel (swipe it, or LEFT/RIGHT) and the *Mods*
