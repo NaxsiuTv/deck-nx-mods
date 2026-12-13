@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 
 # "SomeMod-1234-1-0-2", "Better_Hud-8-2-1": a name followed by the Nexus mod id and the version parts
 WRAPPER_RE = re.compile(r"^.+-\d+(?:-[0-9A-Za-z._]+)*$")
@@ -59,7 +60,30 @@ def candidates(game, rel: str) -> list[str]:
     if len(parts) > 3 and parts[0] == first and is_wrapper(parts[1]):                   # mods/<Archive>/modX/..
         parts = parts[:1] + parts[2:]
         emit()
+    deep = _deep_payload_index(first, parts)                                            # mods/modX/Sub/content/..
+    if deep:
+        parent = parts[deep - 1]
+        keep = parent if parent.lower().startswith("mod") else parts[1]                  # modbar/.. or stay in modX
+        parts = [first, keep] + parts[deep:]
+        emit()
     return out
+
+
+PAYLOAD_DIRS = ("content", "scripts")                  # what REDengine's mod verification looks for in mods/<mod*>/
+JUNK_EXT = (".txt", ".md", ".url", ".nfo", ".pdf", ".jpg", ".jpeg", ".png", ".gif", ".html", ".htm", ".rtf", ".doc",
+            ".docx", ".webp", ".ini.bak")
+
+
+def _deep_payload_index(first: str, parts: list[str]) -> int:
+    """Index of the first content/scripts segment when it is nested deeper than mods/<mod>/ (else 0)."""
+    if len(parts) < 5 or parts[0] != first or not parts[1].lower().startswith("mod"):
+        return 0
+    if parts[2].lower() in _MOD_CONTENT:                      # content/ scripts/ bundles/ ... already at the root
+        return 0
+    for i in range(3, len(parts) - 1):
+        if parts[i].lower() in PAYLOAD_DIRS:
+            return i
+    return 0
 
 
 def norm_rel(game, rel: str) -> str:
@@ -191,18 +215,18 @@ def normalize_layout(game, root: str) -> dict:
 
     Returns {"moved", "dupes", "kept", "cleaned", "steps"}: files moved, duplicate files removed, differing files left
     in place, empty folders deleted and a list of what was done."""
-    rep = {"moved": 0, "dupes": 0, "kept": 0, "cleaned": 0, "steps": []}
+    rep = {"moved": 0, "dupes": 0, "kept": 0, "cleaned": 0, "hoisted": 0, "stubs": 0, "steps": []}
     if not applies(game) or not root or not os.path.isdir(root):
         return rep
     mk, first = _markers(game), _first_seg(game)
     md = os.path.join(root, first)
 
     def step(msg: str, before: tuple) -> None:
-        if tuple(rep[k] for k in ("moved", "dupes", "kept", "cleaned")) != before:
+        if snap() != before:
             rep["steps"].append(msg)
 
     def snap() -> tuple:
-        return tuple(rep[k] for k in ("moved", "dupes", "kept", "cleaned"))
+        return tuple(rep[k] for k in ("moved", "dupes", "kept", "cleaned", "hoisted", "stubs"))
 
     for _ in range(4):                                       # a wrapper may hide another one; stop when stable
         before_all = snap()
@@ -241,7 +265,101 @@ def normalize_layout(game, root: str) -> dict:
                     step(f"merged the nested {first}/{name}", b)
         if snap() == before_all:
             break
+    b = snap()
+    fix_mod_dirs(game, root, rep)                            # 5) mods/modX/Mods/modX/content -> mods/modX/content; stubs
+    step("repaired mod folders", b)
     return rep
+
+
+def _has_files(path: str) -> bool:
+    return any(files for _, _, files in os.walk(path))
+
+
+def _payload_dirs(d: str) -> list[str]:
+    return [k for k in _ls(d) if k.lower() in PAYLOAD_DIRS and _isdir(os.path.join(d, k))]
+
+
+def _is_junk(name: str) -> bool:
+    n = name.lower()
+    return n.startswith("readme") or n.endswith(JUNK_EXT)
+
+
+def inspect_mod_dir(path: str) -> str:
+    """'ok' | 'stub' | 'nested'  for one mods/mod* folder.
+
+    ok     - has content/ or scripts/ directly at its root and at least one file inside
+    stub   - nothing REDengine can load: empty, or only readme / txt / images (or empty content/ scripts/)
+    nested - the real content/ or scripts/ is buried deeper (mods/modfoo/Mods/modfoo/content, modfoo/<archive>/content)
+    """
+    if any(_has_files(os.path.join(path, k)) for k in _payload_dirs(path)):
+        return "ok"
+    for r, dirs, files in os.walk(path):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for d in dirs:
+            if d.lower() in PAYLOAD_DIRS and _has_files(os.path.join(r, d)):
+                return "nested"
+    return "stub"
+
+
+def mod_dir_problems(game, root: str) -> list[tuple[str, str]]:
+    """[(path, kind)] for every malformed mods/mod* folder (kind: 'stub' | 'nested'). Witcher 3 style layouts only."""
+    out: list[tuple[str, str]] = []
+    if not applies(game) or not root:
+        return out
+    md = os.path.join(root, _first_seg(game))
+    for name in _ls(md) if _isdir(md) else []:
+        p = os.path.join(md, name)
+        if name.startswith(".") or not name.lower().startswith("mod") or not _isdir(p):
+            continue
+        kind = inspect_mod_dir(p)
+        if kind != "ok":
+            out.append((p, kind))
+    return out
+
+
+def fix_mod_dirs(game, root: str, rep: dict) -> None:
+    """Hoist buried content/scripts to mods/<mod*>/ and delete stub mod folders."""
+    first = _first_seg(game)
+    md = os.path.join(root, first)
+    for _ in range(4):
+        problems = mod_dir_problems(game, root)
+        if not problems:
+            return
+        changed = False
+        for path, kind in problems:
+            if not os.path.isdir(path):
+                continue
+            if kind == "nested":
+                top = None
+                for r, dirs, _files in os.walk(path):             # topmost content/scripts below the mod folder
+                    dirs.sort()
+                    if any(d.lower() in PAYLOAD_DIRS and _has_files(os.path.join(r, d)) for d in dirs):
+                        top = r
+                        break
+                if top and os.path.realpath(top) != os.path.realpath(path):
+                    pname = os.path.basename(top)
+                    if pname.lower().startswith("mod"):
+                        merge(top, os.path.join(md, pname), rep)          # a real mod* folder inside: hoist it whole
+                    else:
+                        for d in _payload_dirs(top):                      # anonymous <archive> folder: hoist the dirs
+                            merge(os.path.join(top, d), os.path.join(path, d.lower()), rep)
+                    rep["hoisted"] += 1
+                    changed = True
+                if os.path.isdir(path):                                   # drop the emptied husks, keep the mod folder
+                    for r, dirs, files in sorted(os.walk(path), key=lambda t: -len(t[0])):
+                        if r != path and not os.listdir(r):
+                            os.rmdir(r)
+                            rep["cleaned"] += 1
+            if os.path.isdir(path) and inspect_mod_dir(path) == "stub":
+                leftovers = [f for _r, _d, fs in os.walk(path) for f in fs if not _is_junk(f)]
+                if not leftovers:                                              # nothing but readmes / empty folders
+                    shutil.rmtree(path, ignore_errors=True)
+                    rep["stubs"] += 1
+                    changed = True
+                else:
+                    rep.setdefault("untouched", set()).add(path)             # real files we do not understand: keep
+        if not changed:
+            return
 
 
 def describe(rep: dict) -> str:
@@ -253,11 +371,18 @@ def describe(rep: dict) -> str:
         bits.append(f"removed {rep['dupes']} duplicate file(s)")
     if rep["cleaned"]:
         bits.append(f"cleaned up {rep['cleaned']} empty folder(s)")
+    if rep.get("hoisted"):
+        bits.append(f"hoisted content out of {rep['hoisted']} buried mod folder(s)")
+    if rep.get("stubs"):
+        bits.append(f"removed {rep['stubs']} empty mod folder(s) with no content/ or scripts/")
     if rep["kept"]:
         bits.append(f"left {rep['kept']} differing file(s) where they were (a copy already exists in the right place)")
+    if rep.get("untouched"):
+        bits.append(f"{len(rep['untouched'])} mod folder(s) hold files that are not mod content and were left alone")
     if not bits:
         return "Nothing needed moving - the folders were already in place"
-    if not rep["moved"] and not rep["dupes"] and rep["cleaned"] and not rep["kept"]:
+    if not rep["moved"] and not rep["dupes"] and rep["cleaned"] and not rep["kept"] and not rep.get("hoisted") \
+            and not rep.get("stubs"):
         return f"Moved 0 items: only an empty nested folder was in the way - cleaned up {rep['cleaned']} folder(s)"
     if not rep["moved"] and rep["dupes"]:
         return "Moved 0 items: the nested folder only held copies that already exist - " + "; ".join(bits)

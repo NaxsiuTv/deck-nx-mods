@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 from dataclasses import dataclass, field
@@ -21,9 +22,20 @@ class Issue:
     data: dict = field(default_factory=dict)
 
 
+# Compiled Witcher 3 bundle containers: every packed mod ships a file with one of these names, so sharing one says
+# nothing about a real conflict (the contents differ). Real conflicts are scripts, strings, speech, csv and xml.
+CONTAINER_NOISE = re.compile(r"^(?:metadata\.store|blob\d*\.bundle)$", re.I)
+
+
+def is_container_noise(path: str) -> bool:
+    return bool(CONTAINER_NOISE.match(path.rsplit("/", 1)[-1]))
+
+
 def _file_keys(m: InstalledMod, mp: str, n: int) -> set[str]:
     keys = set()
     for f in m.files:
+        if is_container_noise(f):
+            continue
         parts = f.split("/")
         if mp and f.startswith(mp + "/") and len(parts) > n + 1:
             k = "/".join(parts[n + 1:])              # path inside the mod folder
@@ -123,6 +135,15 @@ def scan(manager: ModManager, game: GameProfile) -> list[Issue]:
             issues.append(Issue("nested", "warn", "Nested mods folder",
                                 f"{nested}\nFiles inside it will not be loaded by the game.", fix="flatten",
                                 data={"path": nested}))
+        badmods = layout.mod_dir_problems(game, root)
+        if badmods:
+            lines = [f"{os.path.basename(p)}: " + ("empty stub - no content/ or scripts/ inside" if k == "stub" else
+                                                    "content/ or scripts/ is buried deeper than the mod's root")
+                     for p, k in badmods]
+            issues.append(Issue("badmods", "error", f"Malformed mod folders ({len(badmods)})",
+                                "\n".join(lines[:4]) + ("\n..." if len(lines) > 4 else "") +
+                                "\nThe game reports \"Mod Verification: some of your mods failed to load\".",
+                                fix="flatten", data={"path": md, "root": root}))
         bad = _writable_problems(md)
         if bad:
             issues.append(Issue("perm", "warn", f"Missing write permission ({len(bad)} files/folders)",
@@ -349,7 +370,12 @@ def describe_manual(issues: list[Issue]) -> str:
 
 def fix_all(manager: ModManager, game: GameProfile, issues: list[Issue]) -> list[str]:
     out = []
+    done_flatten = False
     for i in issues:
+        if i.fix == "flatten":                                # "nested" and "badmods" share one repair: run it once
+            if done_flatten:
+                continue
+            done_flatten = True
         if i.fix:
             try:
                 out.append(apply_fix(manager, game, i))

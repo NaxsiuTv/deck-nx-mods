@@ -2836,3 +2836,120 @@ def test_hero_is_the_handmade_artwork_and_generator_never_overwrites_it():
     assert not (root / "arthero.jpeg").exists() and not (root / "assets" / "brand" / "arthero.jpeg").exists()
     for n in ("logo", "header", "cover", "icon", "icon-64", "wordmark"):
         assert (root / "decknxmods" / "data" / "brand" / f"{n}.png").is_file()
+
+
+# ------------------------------------------------------------------ Witcher 3: deep content hoist, stubs, container noise
+def test_deep_content_paths_normalise(env):
+    from decknxmods import layout
+    tmp, config, games, mm = env
+    w3, _ = _w3(env, tmp)
+    n = lambda p: layout.norm_rel(w3, p)                                                       # noqa: E731
+    assert n("mods/modbrothersinarms/Mods/modbrothersinarms/content/blob0.bundle") == \
+        "mods/modbrothersinarms/content/blob0.bundle"
+    assert n("Mods/modfoo/Mods/modfoo/scripts/game/a.ws") == "mods/modfoo/scripts/game/a.ws"
+    assert n("mods/modfoo/Archive-1-0/content/metadata.store") == "mods/modfoo/content/metadata.store"
+    assert n("mods/modfoo/sub/modbar/content/x.bundle") == "mods/modbar/content/x.bundle"
+    assert n("mods/modfoo/content/dlc/scripts/x.ws") == "mods/modfoo/content/dlc/scripts/x.ws"   # untouched
+    assert n("mods/modfoo/bundles/x/content/y.bundle") == "mods/modfoo/bundles/x/content/y.bundle"
+
+
+def test_install_flattens_deeply_nested_witcher_mod(env):
+    tmp, config, games, mm = env
+    w3, gd = _w3(env, tmp)
+    man = mm.ModManager(config.Settings())
+    arc = tmp / "bia.zip"
+    with zipfile.ZipFile(arc, "w") as z:
+        z.writestr("Mods/modbrothersinarms/Mods/modbrothersinarms/content/blob0.bundle", "b")
+        z.writestr("Mods/modbrothersinarms/Mods/modbrothersinarms/content/metadata.store", "m")
+        z.writestr("Mods/modbrothersinarms/Readme.txt", "hi")
+    mod = man.install_archive(w3, str(arc), "Brothers in Arms", mod_id=77, file_id=1)
+    assert (gd / "mods/modbrothersinarms/content/blob0.bundle").is_file()
+    assert not (gd / "mods/modbrothersinarms/Mods").exists()
+    assert "mods/modbrothersinarms/content/metadata.store" in mod.files
+
+
+def test_health_flags_and_fix_hoists_nested_mod_folders(env):
+    from decknxmods import health, layout
+    tmp, config, games, mm = env
+    w3, gd = _w3(env, tmp)
+    man = mm.ModManager(config.Settings())
+    _put(gd, "mods/modbrothersinarms/Mods/modbrothersinarms/content/blob0.bundle", "b")
+    _put(gd, "mods/modbrothersinarms/Mods/modbrothersinarms/content/metadata.store", "m")
+    _put(gd, "mods/modarchived/Some Archive-12-1/content/x.bundle", "x")          # anonymous archive subfolder
+    _put(gd, "mods/modok/content/ok.bundle", "ok")                                   # a healthy mod, must not move
+    _put(gd, "mods/modscripts/scripts/game/a.ws", "ws")                              # scripts-only mod is fine
+    assert [k for _, k in layout.mod_dir_problems(w3, str(gd))] == ["nested", "nested"]
+    issue = next(i for i in health.scan(man, w3) if i.id == "badmods")
+    assert issue.severity == "error" and "Malformed mod folders (2)" in issue.title
+    assert "modbrothersinarms" in issue.detail and issue.fix == "flatten"
+    msg = health.apply_fix(man, w3, issue)
+    assert "hoisted" in msg
+    assert (gd / "mods/modbrothersinarms/content/blob0.bundle").is_file()
+    assert (gd / "mods/modbrothersinarms/content/metadata.store").is_file()
+    assert not (gd / "mods/modbrothersinarms/Mods").exists()
+    assert (gd / "mods/modarchived/content/x.bundle").is_file() and not (gd / "mods/modarchived/Some Archive-12-1").exists()
+    assert (gd / "mods/modok/content/ok.bundle").read_text() == "ok" and (gd / "mods/modscripts/scripts/game/a.ws").is_file()
+    assert not any(i.id == "badmods" for i in health.scan(man, w3))                   # a rescan is clean
+    assert "Nothing needed moving" in health.apply_fix(man, w3, issue)               # and the fix is idempotent
+
+
+def test_empty_and_readme_only_mod_stubs_are_flagged_and_removed(env):
+    from decknxmods import health, layout
+    tmp, config, games, mm = env
+    w3, gd = _w3(env, tmp)
+    man = mm.ModManager(config.Settings())
+    (gd / "mods" / "modempty").mkdir(parents=True)
+    (gd / "mods" / "modhollow" / "content").mkdir(parents=True)                        # content/ without any file
+    _put(gd, "mods/modreadme/Readme.txt", "no mod in here")
+    _put(gd, "mods/modreadme/screenshot.png", "img")
+    _put(gd, "mods/modreal/content/r.bundle", "r")
+    _put(gd, "mods/notamod/anything.txt", "only mod* folders are inspected")
+    probs = dict((os.path.basename(p), k) for p, k in layout.mod_dir_problems(w3, str(gd)))
+    assert probs == {"modempty": "stub", "modhollow": "stub", "modreadme": "stub"}
+    issues = health.scan(man, w3)
+    bad = next(i for i in issues if i.id == "badmods")
+    assert bad.severity == "error" and "empty stub" in bad.detail
+    msgs = health.fix_all(man, w3, issues)
+    assert any("removed 3 empty mod folder(s)" in m for m in msgs)
+    assert sorted(os.listdir(gd / "mods")) == ["modreal", "notamod"]
+    assert not any(i.id == "badmods" for i in health.scan(man, w3))
+
+
+def test_stub_with_real_unknown_files_is_kept_but_reported(env):
+    from decknxmods import health, layout
+    tmp, config, games, mm = env
+    w3, gd = _w3(env, tmp)
+    man = mm.ModManager(config.Settings())
+    _put(gd, "mods/mododd/thing.dll", "binary")
+    issue = next(i for i in health.scan(man, w3) if i.id == "badmods")
+    msg = health.apply_fix(man, w3, issue)
+    assert (gd / "mods/mododd/thing.dll").is_file() and "left alone" in msg           # never deletes unknown files
+
+
+def test_container_filenames_do_not_count_as_conflicts(env):
+    from decknxmods import health
+    tmp, config, games, mm = env
+    w3, gd = _w3(env, tmp)
+    man = mm.ModManager(config.Settings())
+    for i, n in enumerate(("Alpha", "Beta"), 1):
+        arc = tmp / f"{n}.zip"
+        with zipfile.ZipFile(arc, "w") as z:
+            z.writestr(f"mods/mod{n}/content/blob0.bundle", n)
+            z.writestr(f"mods/mod{n}/content/metadata.store", n)
+            z.writestr(f"mods/mod{n}/content/blob1.bundle", n)
+        man.install_archive(w3, str(arc), n, mod_id=i, file_id=1)
+    # same container names in different mod folders are different files: no conflict
+    assert health.conflicts(man, w3) == {} and health.conflict_index(man, w3) == {}
+    assert not [i for i in health.scan(man, w3) if i.id.startswith("conflict:")]
+    # real shared files are still reported
+    assert health.is_container_noise("mods/modX/content/Metadata.Store") and health.is_container_noise("blob0.bundle")
+    assert not health.is_container_noise("mods/modX/scripts/game/blob0.ws")
+    for n in ("Alpha", "Beta"):
+        _put(gd, f"mods/mod{n}/scripts/local/shared.ws", n)
+    reg = man.list(w3)
+    for m in reg:
+        m.files = list(m.files) + [f"mods/mod{m.name}/scripts/local/shared.ws"]
+        m.files.append(f"mods/mod{m.name}/content/en.w3strings")
+    man._save(w3, reg)
+    keys = health.conflicts(man, w3)
+    assert "scripts/local/shared.ws" in keys and "content/blob0.bundle" not in keys and "content/metadata.store" not in keys
