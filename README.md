@@ -30,6 +30,18 @@ built-in controls, any number of external pads, or the touch screen alone.
 - **`nxm://` links** - the "Mod Manager Download" button on Nexus (Desktop Mode) hands the file to the running
   app (this is the way to install with a Free account).
 
+### New in 0.5.9
+
+- **Editions bind to their profile** - e.g. The Witcher 3 GOTY now uses the built-in Witcher 3 profile (matched by
+  AppID, Nexus domain or title).
+- **Full mod browser for every Nexus game** - any detected or located game with a Nexus page opens Browse / Manage /
+  Downloads, with the install folder derived from the engine (Unreal, REDengine, Unity/BepInEx, RE Engine) or a `mods`
+  folder in the game root. The info screen is only for games with no Nexus match.
+- **Cleaner home screen** - Steam apps without a Nexus page (e.g. Lossless Scaling) and live-service games (e.g.
+  Warframe) are hidden by default. X > Hide from home screen, Settings > Hidden games > Restore and
+  Settings > Show unlisted Steam apps control this.
+- **Open Game Folder** moved into the X menu and is hidden in Gaming Mode.
+
 ### New in 0.5.8
 
 - **Automatic game discovery** - every installed Steam game (internal storage and microSD, read from
