@@ -29,6 +29,8 @@ class GameProfile:
     prefix_root: str = ""                    # mods live in the Proton prefix (relative to drive_c), e.g. Baldur's Gate 3
     builtin: bool = False
     catalog: bool = False                    # from the built-in catalog (shown only when installed)
+    engine: str = ""                         # detected from the install folder (runtime only, never saved)
+    logic_mods: str = ""                     # Unreal: LogicMods folder found next to ~mods (runtime only)
 
     @classmethod
     def from_dict(cls, d: dict, builtin: bool = False) -> "GameProfile":
@@ -50,6 +52,8 @@ class GameProfile:
         d = asdict(self)
         d.pop("builtin", None)
         d.pop("catalog", None)
+        d.pop("engine", None)
+        d.pop("logic_mods", None)
         for k in ("shared_mod_dir", "prefix_root"):      # keep user files tidy: only write non-defaults
             if not d.get(k):
                 d.pop(k, None)
@@ -116,7 +120,25 @@ def load_games(extra_paths: list | None = None, show_all: bool = False) -> list[
         if g.id in games:
             g.builtin = True  # user override of a built-in profile
         games[g.id] = g
+    _detect_engines(games, extra_paths)
     return list(games.values())
+
+
+def _detect_engines(games: dict, extra_paths) -> None:
+    """Look inside installed games: recognise the engine and fix guessed mod folders (see engine.py)."""
+    from . import engine
+    cat = {g.id: g.mod_path for g in catalog_games()}
+    for g in games.values():
+        guessed = g.catalog or g.mod_path == "mods" or cat.get(g.id) == g.mod_path
+        root = g.install_dir(extra_paths)
+        if not root:
+            continue
+        if guessed:
+            engine.refine(g, root)
+        else:
+            found = engine.detect(root)
+            g.engine = found["engine"] if found else ""
+            g.logic_mods = (found or {}).get("logic_mods", "")
 
 
 def _user_entries() -> list[dict]:

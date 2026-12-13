@@ -203,9 +203,88 @@ class ModManager:
         raw = self._raw(game)
         data = {"mods": [asdict(m) for m in mods], "order": [m.key for m in mods],
                 "vanilla": raw.get("vanilla", []) if vanilla is None else vanilla,
-                "collections": raw.get("collections", {})}
+                "collections": raw.get("collections", {}), "profiles": raw.get("profiles", {})}
         self._cache.pop(path, None)
         config.atomic_write_json(path, data)
+
+    # --------------------------------------------------------------- profiles
+    def profiles(self, game: GameProfile) -> dict:
+        """{name: {"enabled": [keys], "order": [keys]}} - saved enabled/disabled states and load orders."""
+        p = self._raw(game).get("profiles", {})
+        return dict(p) if isinstance(p, dict) else {}
+
+    def _save_profiles(self, game: GameProfile, profiles: dict) -> None:
+        path = self._registry_path(game)
+        data = dict(self._raw(game))
+        data["profiles"] = profiles
+        self._cache.pop(path, None)
+        config.atomic_write_json(path, data)
+
+    def save_profile(self, game: GameProfile, name: str) -> None:
+        name = name.strip()[:40]
+        if not name:
+            raise ValueError("Give the profile a name.")
+        with self.lock:
+            mods = self.list(game)
+            profiles = self.profiles(game)
+            profiles[name] = {"enabled": [m.key for m in mods if m.enabled], "order": [m.key for m in mods]}
+            self._save_profiles(game, profiles)
+
+    def delete_profile(self, game: GameProfile, name: str) -> None:
+        with self.lock:
+            profiles = self.profiles(game)
+            if profiles.pop(name, None) is not None:
+                self._save_profiles(game, profiles)
+
+    def apply_profile(self, game: GameProfile, name: str) -> tuple[int, int]:
+        """Switch to a saved profile. Returns (enabled, disabled) counts of the mods that changed."""
+        with self.lock:
+            prof = self.profiles(game).get(name)
+            if prof is None:
+                raise KeyError(name)
+            want = set(prof.get("enabled", []))
+            on = off = 0
+            for m in self.list(game):
+                if m.key in want and not m.enabled:
+                    self.enable(game, m.key)
+                    on += 1
+                elif m.key not in want and m.enabled:
+                    self.disable(game, m.key)
+                    off += 1
+            mods = self.list(game)
+            rank = {k: i for i, k in enumerate(prof.get("order", []))}
+            mods.sort(key=lambda m: rank.get(m.key, len(rank) + 1))     # stable: unknown mods keep their place at the end
+            self._save(game, mods)
+            self.apply_order(game)
+        log.info("Applied profile %s for %s (+%d / -%d)", name, game.id, on, off)
+        return on, off
+
+    def export_list(self, game: GameProfile, dest_dir: str | None = None, engine: str = "") -> str:
+        """Write a readable list of every installed mod to <dest_dir>/<game>_modlist.txt and return its path."""
+        mods = self.list(game)
+        dest = dest_dir or os.path.expanduser("~/Downloads")
+        os.makedirs(dest, exist_ok=True)
+        path = os.path.join(dest, f"{game.id}_modlist.txt")
+        on = sum(1 for m in mods if m.enabled)
+        lines = [f"DeckNxMods mod list - {game.name}", time.strftime("Exported %Y-%m-%d %H:%M"),
+                 f"Mods: {len(mods)} ({on} enabled, {len(mods) - on} disabled)",
+                 f"Load order: {game.load_order or 'none'}" + (f"  |  Engine: {engine}" if engine else ""), "",
+                 "Order is the load order, top first."
+                 + (" The mod lower in the list wins conflicts." if game.load_order == "pak_prefix" else ""), ""]
+        for i, m in enumerate(mods, 1):
+            bits = [f"{i:>3}. [{'Enabled ' if m.enabled else 'Disabled'}] {m.name}"]
+            if m.version:
+                bits.append(f"v{m.version.lstrip('vV')}")
+            if m.mod_id:
+                bits.append(f"Nexus ID {m.mod_id} (https://www.nexusmods.com/{game.nexus_domain}/mods/{m.mod_id})")
+            else:
+                bits.append("not from Nexus" + (" (added by hand)" if m.external else ""))
+            if m.collection:
+                bits.append(f"collection {m.collection}")
+            lines.append("  -  ".join(bits))
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(lines) + "\n")
+        return path
 
     # ------------------------------------------------------------ collections
     def collections(self, game: GameProfile) -> dict:

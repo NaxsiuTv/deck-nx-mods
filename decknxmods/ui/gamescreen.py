@@ -16,7 +16,7 @@ from . import gfx
 from . import input as inp
 from .base import KeyboardDialog, MenuDialog, Screen, confirm, message
 from .collection import CollectionScreen
-from .extra import ModInspectScreen
+from .extra import FilePicker, ModInspectScreen
 from .gfx import W, H, HEADER_H, FOOTER_H
 from .screens import GameFormScreen, ModDetailScreen, ScrollGrid, run_async, start_download
 
@@ -31,6 +31,7 @@ LIST_TABS = {"mine", "order", "health", "updates", "local"}
 ROW_H = 76
 COL_CW, COL_CH, COL_GAP = 252, 212, 16          # collection carousel tiles
 GRID_PAD = 368                                    # where the mods grid starts inside the Browse page
+_ENGINES = {"unreal": "Unreal Engine", "unity": "Unity", "re_engine": "RE Engine"}
 SORT_LABELS = dict(SORTS, trending="Trending (this week)")
 SLUG_RE = re.compile(r"^[a-z0-9]{5,8}$")
 
@@ -731,6 +732,7 @@ class GameScreen(Screen):
         inst = [i["path"] for i in files if i["installed"]]
         fin = self.app.downloads.finished_count()
         items = [
+            ("Install from file...", self.install_from_file),
             ("Select none" if self.selected and self.selected >= {i["path"] for i in files} else "Select all files",
              self.select_all),
             (f"Delete selected ({len(sel)})", lambda: self.delete_files(sel, "Selected archives")),
@@ -742,6 +744,100 @@ class GameScreen(Screen):
             ("Refresh", self.load),
         ]
         self.app.push(MenuDialog(self.app, "Downloads", items, width=720))
+
+    def install_from_file(self) -> None:
+        """Pick any archive on disk; it goes through the same installer as Nexus downloads (FOMOD, layout...)."""
+        start = os.path.expanduser("~/Downloads")
+        self.app.push(FilePicker(self.app, start, self._install_picked))
+
+    def _install_picked(self, path: str) -> None:
+        try:
+            size = os.path.getsize(path)
+        except OSError as e:
+            self.app.toast(str(e), "error")
+            return
+        meta = updates.parse_archive_name(os.path.basename(path))
+        self.install_local({"kind": "file", "path": path, "meta": meta, "installed": False, "size": size,
+                            "mtime": time.time()})
+        self.set_tab("local")
+
+    # ---- Mod profiles / export
+    def _profile_matches(self, prof: dict) -> bool:
+        mods = self.app.mods.list(self.game)
+        return (set(prof.get("enabled", [])) == {m.key for m in mods if m.enabled}
+                and [k for k in prof.get("order", []) if k in {m.key for m in mods}] == [m.key for m in mods
+                                                                                    if m.key in prof.get("order", [])])
+
+    def profiles_menu(self) -> None:
+        mm = self.app.mods
+        profs = mm.profiles(self.game)
+        items = []
+        for name, prof in sorted(profs.items(), key=lambda kv: kv[0].lower()):
+            mark = "> " if self._profile_matches(prof) else "   "
+            items.append((f"{mark}{name}  ({len(prof.get('enabled', []))} enabled)",
+                          (lambda n=name: self.apply_profile(n))))
+        items.append(("+ Save the current mods as a new profile", self.new_profile))
+        if profs:
+            items.append(("Update a profile with the current state...", lambda: self._pick_profile(
+                "Overwrite which profile?", self.save_profile_named, "Overwrite")))
+            items.append(("Delete a profile...", lambda: self._pick_profile(
+                "Delete which profile?", self.delete_profile, "Delete")))
+        self.app.push(MenuDialog(
+            self.app, f"Mod profiles - {self.game.name}", items, width=700,
+            message="A profile remembers which mods are enabled and their load order. Pick one to switch."
+                    if profs else "Save the current enabled / disabled mods and load order under a name "
+                                  "(for example Default, Performance, Full Pack)."))
+
+    def _pick_profile(self, title: str, fn, yes: str) -> None:
+        names = sorted(self.app.mods.profiles(self.game), key=str.lower)
+        self.app.push(MenuDialog(self.app, title, [
+            (n, (lambda n=n: confirm(self.app, f"{yes} \"{n}\"?", "This cannot be undone." if yes == "Delete"
+                                     else "It will be replaced by the current state.", lambda: fn(n), yes=yes)))
+            for n in names] + [("Cancel", None)]))
+
+    def new_profile(self) -> None:
+        self.app.push(KeyboardDialog(self.app, "Profile name", "", self.save_profile_named, max_len=40,
+                                     placeholder="e.g. Performance"))
+
+    def save_profile_named(self, name: str) -> None:
+        name = name.strip()
+        if not name:
+            return
+        existed = name in self.app.mods.profiles(self.game)
+        try:
+            self.app.mods.save_profile(self.game, name)
+        except ValueError as e:
+            self.app.toast(str(e), "warn")
+            return
+        self.app.toast(f"Profile \"{name}\" {'updated' if existed else 'saved'}", "ok")
+
+    def delete_profile(self, name: str) -> None:
+        self.app.mods.delete_profile(self.game, name)
+        self.app.toast(f"Deleted profile \"{name}\"", "ok")
+
+    def apply_profile(self, name: str) -> None:
+        if self.busy:
+            return
+        self.busy = True
+
+        def ok(res):
+            self.busy = False
+            self.app.toast(f"Profile \"{name}\": {res[0]} enabled, {res[1]} disabled", "ok", 4)
+            self.on_resume()
+
+        def fail(e):
+            self.busy = False
+            self.app.toast(str(e), "error")
+
+        run_async(self.app, lambda: self.app.mods.apply_profile(self.game, name), ok, fail)
+
+    def export_list(self) -> None:
+        def ok(path):
+            message(self.app, "Mod list exported", f"{path}\n\nShare it or attach it when you report a crash.")
+
+        run_async(self.app, lambda: self.app.mods.export_list(
+            self.game, engine=_ENGINES.get(self.game.engine, "")), ok,
+            lambda e: self.app.toast(f"Export failed: {e}", "error"))
 
     def toggle_conflicts_only(self) -> None:
         if not self.conflicts_only and not self.conflict_idx:
@@ -1017,6 +1113,8 @@ class GameScreen(Screen):
     def options_menu(self) -> None:
         items = [
             ("Refresh", self.refresh),
+            ("Mod profiles...", self.profiles_menu),
+            ("Export mod list", self.export_list),
             ("Show paths", self.show_paths),
             ("Edit game profile / paths", lambda: self.app.push(GameFormScreen(self.app, self.game))),
             ("Game page on Nexus Mods",
@@ -1031,8 +1129,11 @@ class GameScreen(Screen):
     def show_paths(self) -> None:
         gd = self.game.game_dir(self.extra)
         md = self.game.mods_dir(self.extra)
+        eng = _ENGINES.get(self.game.engine)
         message(self.app, "Paths", f"Game: {gd or 'not found'}\n\nMods: {md or '-'}\n\n"
-                                     f"Downloaded archives: {os.path.join(self.app.settings.downloads, self.game.id)}")
+                                     + (f"Engine: {eng} (detected)\n\n" if eng else "")
+                                     + (f"LogicMods folder: {self.game.logic_mods}\n\n" if self.game.logic_mods else "")
+                                     + f"Downloaded archives: {os.path.join(self.app.settings.downloads, self.game.id)}")
 
     def open_by_id(self) -> None:
         def go(txt):
@@ -1368,6 +1469,7 @@ class GameScreen(Screen):
             nsel = len(self.selected)
             fin = self.app.downloads.finished_count()
             area = self._toolbar(surf, area, [
+                ("Install from file", self.install_from_file, True, True),
                 ("Select none" if allsel else "Select all", self.select_all, False, bool(files)),
                 (f"Delete selected ({nsel})", lambda: self.delete_files(
                     [i["path"] for i in files if i["path"] in self.selected], "Selected archives"), True, nsel > 0),
@@ -1375,6 +1477,10 @@ class GameScreen(Screen):
                  False, bool(files)),
                 (f"Clear finished ({fin})", self.clear_finished, False, fin > 0),
             ])
+        elif tab == "mine":
+            area = self._toolbar(surf, area, [
+                (f"Profiles ({len(self.app.mods.profiles(self.game))})", self.profiles_menu, True, True),
+                ("Export mod list", self.export_list, False, bool(self.app.mods.list(self.game)))])
         elif tab == "order" and self.app.mods.orderable(self.game):
             ncf = len(self.conflict_idx)
             area = self._toolbar(surf, area, [

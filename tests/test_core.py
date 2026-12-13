@@ -914,3 +914,102 @@ def test_install_script_shows_key_preview():
     src = open(os.path.join(os.path.dirname(__file__), "..", "packaging", "install.sh"), encoding="utf-8").read()
     assert "read -r -s" not in src                                   # the key is visible while pasting
     assert 'API_KEY="${API_KEY//[[:space:]]/}"' in src and "Received $n characters" in src
+
+
+# ------------------------------------------------------------------ v0.5.1
+def test_mod_profiles_switch_state_and_order(env):
+    _, config, games, mm = env
+    from decknxmods.modmanager import InstalledMod
+    g = _pak_game(games)
+    m = mm.ModManager(config.Settings.load())
+    m._save(g, [InstalledMod(key=k, name=k.upper(), enabled=on) for k, on in
+                (("a", True), ("b", True), ("c", False))])
+    m.save_profile(g, "Full")
+    m.save_profile(g, "  Lite ")
+    assert set(m.profiles(g)) == {"Full", "Lite"}
+    m._save(g, [InstalledMod(key=k, name=k.upper(), enabled=on) for k, on in
+                (("c", True), ("a", False), ("b", False))])     # user changed everything
+    m.enable = lambda game, key: m._save(game, [InstalledMod(**{**x.__dict__, "enabled": True if x.key == key else x.enabled})
+                                                for x in m.list(game)])
+    m.disable = lambda game, key: m._save(game, [InstalledMod(**{**x.__dict__, "enabled": False if x.key == key else x.enabled})
+                                                 for x in m.list(game)])
+    assert m.apply_profile(g, "Full") == (2, 1)
+    assert [(x.key, x.enabled) for x in m.list(g)] == [("a", True), ("b", True), ("c", False)]
+    assert "Full" in m.profiles(g)                                   # profiles survive later saves
+    m.delete_profile(g, "Lite")
+    assert set(m.profiles(g)) == {"Full"}
+    with pytest.raises(KeyError):
+        m.apply_profile(g, "Missing")
+    with pytest.raises(ValueError):
+        m.save_profile(g, "  ")
+
+
+def test_export_mod_list(env, tmp_path):
+    _, config, games, mm = env
+    from decknxmods.modmanager import InstalledMod
+    g = _pak_game(games)
+    m = mm.ModManager(config.Settings.load())
+    m._save(g, [InstalledMod(key="1", name="First", mod_id=12, version="v1.2", enabled=True),
+                InstalledMod(key="2", name="Hand made", enabled=False, external=True)])
+    path = m.export_list(g, str(tmp_path), engine="Unreal Engine")
+    assert os.path.basename(path) == "stellarblade_modlist.txt"
+    text = open(path, encoding="utf-8").read()
+    assert "Mods: 2 (1 enabled, 1 disabled)" in text and "Unreal Engine" in text
+    assert "1. [Enabled ] First  -  v1.2  -  Nexus ID 12 (https://www.nexusmods.com/stellarblade/mods/12)" in text
+    assert "2. [Disabled] Hand made  -  not from Nexus (added by hand)" in text
+
+
+def test_engine_detection(tmp_path):
+    from decknxmods import engine
+    ue = tmp_path / "ue"
+    (ue / "Proj" / "Content" / "Paks" / "LogicMods").mkdir(parents=True)
+    (ue / "Proj" / "Content" / "Paks" / "game.pak").write_text("x")
+    d = engine.detect(str(ue))
+    assert d["engine"] == "unreal" and d["mod_path"] == "Proj/Content/Paks/~mods"
+    assert d["load_order"] == "pak_prefix" and d["logic_mods"] == "Proj/Content/Paks/LogicMods"
+    un = tmp_path / "unity"
+    (un / "Game_Data" / "Managed").mkdir(parents=True)
+    assert engine.detect(str(un))["mod_path"] == "BepInEx/plugins"
+    re_ = tmp_path / "re"
+    re_.mkdir()
+    (re_ / "re_chunk_000.pak").write_text("x")
+    d = engine.detect(str(re_))
+    assert d["engine"] == "re_engine" and d["mod_path"] == "natives/STM" and d["install_mode"] == "root"
+    assert engine.detect(str(tmp_path / "nothing")) is None
+
+
+def test_engine_refine_keeps_working_setups(env, tmp_path):
+    _, _, games, _ = env
+    from decknxmods import engine
+    root = tmp_path / "g"
+    (root / "Proj" / "Content" / "Paks").mkdir(parents=True)
+    g = games.GameProfile.from_dict({"id": "x", "name": "X", "mod_path": "mods"})
+    assert engine.refine(g, str(root)) and g.mod_path == "Proj/Content/Paks/~mods" and g.engine == "unreal"
+    g2 = games.GameProfile.from_dict({"id": "y", "name": "Y", "mod_path": "Custom"})
+    (root / "Custom").mkdir()
+    assert not engine.refine(g2, str(root)) and g2.mod_path == "Custom" and g2.engine == "unreal"
+    assert "engine" not in g.to_dict()
+
+
+def test_file_picker_listing_and_navigation(tmp_path):
+    pygame = pytest.importorskip("pygame")
+    from types import SimpleNamespace
+    from decknxmods.ui import extra, input as inp
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "a.zip").write_text("x")
+    (tmp_path / "b.7z").write_text("x")
+    (tmp_path / "notes.txt").write_text("x")
+    (tmp_path / ".hidden.zip").write_text("x")
+    rows, err = extra.list_folder(str(tmp_path))
+    assert not err and [r["name"] for r in rows] == ["sub", "a.zip", "b.7z"]
+    assert "notes.txt" in [r["name"] for r in extra.list_folder(str(tmp_path), archives_only=False)[0]]
+    picked = []
+    app = SimpleNamespace(pop=lambda s: None, inputs=SimpleNamespace(text_mode=False))
+    fp = extra.FilePicker(app, str(tmp_path), picked.append)
+    fp.handle_action(inp.A)                                         # first row is the folder
+    assert fp.path.endswith("sub")
+    fp.handle_action(inp.X)                                         # up again, selection returns to "sub"
+    assert fp.path == str(tmp_path) and fp.rows[fp.sel]["name"] == "sub"
+    fp.handle_action(inp.DOWN)
+    fp.handle_action(inp.A)
+    assert picked == [str(tmp_path / "a.zip")]

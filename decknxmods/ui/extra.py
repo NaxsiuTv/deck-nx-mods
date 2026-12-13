@@ -702,3 +702,156 @@ class BugList:
                      (r.x + 16, r.y + 44), 15, gfx.DIM, max_w=r.w - 32)
         gfx.set_clip(surf, clip)
         gfx.scrollbar(surf, rect, self.scroll, total, rect.h, gap=0)
+
+
+# ================================================================== file picker
+ARCHIVE_EXTS = (".zip", ".7z", ".rar")
+
+
+def list_folder(path: str, archives_only: bool = True) -> tuple[list[dict], str]:
+    """Folders first, then archives (.zip/.7z/.rar, or every file), each sorted by name. Returns (rows, error)."""
+    rows: list[dict] = []
+    try:
+        entries = sorted(os.scandir(path), key=lambda e: e.name.lower())
+    except OSError as e:
+        return [], e.strerror or str(e)
+    for e in entries:
+        if e.name.startswith("."):
+            continue
+        try:
+            if e.is_dir():
+                rows.append({"name": e.name, "path": e.path, "dir": True, "size": 0, "mtime": 0})
+            elif not archives_only or e.name.lower().endswith(ARCHIVE_EXTS):
+                st = e.stat()
+                rows.append({"name": e.name, "path": e.path, "dir": False, "size": st.st_size, "mtime": st.st_mtime})
+        except OSError:
+            continue
+    rows.sort(key=lambda r: not r["dir"])
+    return rows, ""
+
+
+class FilePicker(Screen):
+    """Touch / controller friendly file browser that returns one archive path to `on_pick`."""
+    ROW = 64
+
+    def __init__(self, app, start: str, on_pick, title: str = "Install from file"):
+        super().__init__(app)
+        self.title = title
+        self.on_pick = on_pick
+        self.archives_only = True
+        self.sel = 0
+        self.scroll = 0.0
+        self.path = ""
+        self.rows: list[dict] = []
+        self.error = ""
+        self.go(start if os.path.isdir(start) else os.path.expanduser("~"))
+
+    def go(self, path: str) -> None:
+        self.path = os.path.abspath(path)
+        self.rows, self.error = list_folder(self.path, self.archives_only)
+        self.sel, self.scroll = 0, 0.0
+
+    def up(self) -> None:
+        parent = os.path.dirname(self.path)
+        if parent and parent != self.path:
+            child = os.path.basename(self.path)
+            self.go(parent)
+            self.sel = next((i for i, r in enumerate(self.rows) if r["name"] == child), 0)
+
+    def toggle_filter(self) -> None:
+        self.archives_only = not self.archives_only
+        self.go(self.path)
+
+    def hints(self):
+        return [("A", "Open / choose"), ("X", "Up one folder"), ("Y", "All files" if self.archives_only
+                                                                else "Archives only")]
+
+    def activate(self, i: int) -> None:
+        if not (0 <= i < len(self.rows)):
+            return
+        r = self.rows[i]
+        if r["dir"]:
+            self.go(r["path"])
+        else:
+            self.close()
+            self.on_pick(r["path"])
+
+    def handle_action(self, a: str) -> None:
+        n = len(self.rows)
+        if a == inp.B:
+            self.close()
+        elif a == inp.UP:
+            self.sel = max(0, self.sel - 1)
+        elif a == inp.DOWN:
+            self.sel = min(max(0, n - 1), self.sel + 1)
+        elif a == inp.LB:
+            self.sel = max(0, self.sel - 6)
+        elif a == inp.RB:
+            self.sel = min(max(0, n - 1), self.sel + 6)
+        elif a == inp.A:
+            self.activate(self.sel)
+        elif a in (inp.X, inp.LEFT):
+            self.up()
+        elif a == inp.Y:
+            self.toggle_filter()
+
+    def on_drag(self, dx, dy) -> None:
+        self.scroll -= dy
+
+    def draw(self, surf) -> None:
+        surf.fill(gfx.BG)
+        self.draw_header(surf, self.title, "Choose a .zip, .7z or .rar archive")
+        bar_y = TOP + 12
+        x = 32
+        for label, fn in (("Up", self.up), ("Downloads", lambda: self.go(os.path.expanduser("~/Downloads"))),
+                          ("Home", lambda: self.go(os.path.expanduser("~")))):
+            w = gfx.text_size(label, 17, True)[0] + 36
+            r = pygame.Rect(x, bar_y, w, 44)
+            gfx.button(surf, r, label, self.t, size=17)
+            self.add_hit(r, fn)
+            x = r.right + 10
+        gfx.text(surf, self.path, (x + 8, bar_y + 22), 16, gfx.DIM, anchor="midleft", max_w=W - x - 40)
+        area = pygame.Rect(32, bar_y + 58, W - 78, BOTTOM - bar_y - 70)
+        if not self.rows:
+            msg = self.error or ("No archives here - open another folder (X goes up)." if self.archives_only
+                                 else "This folder is empty.")
+            gfx.text(surf, msg, (area.centerx, area.centery), 20, gfx.ERR if self.error else gfx.DIM,
+                     anchor="center", max_w=area.w - 80)
+            return
+        pitch = self.ROW + 8
+        self.sel = max(0, min(self.sel, len(self.rows) - 1))
+        top = self.sel * pitch
+        if getattr(self, "_seen", None) != (self.sel, self.path):
+            self._seen = (self.sel, self.path)
+            if top < self.scroll:
+                self.scroll = top
+            elif top + self.ROW > self.scroll + area.h:
+                self.scroll = top + self.ROW - area.h
+        self.scroll = max(0.0, min(self.scroll, max(0, len(self.rows) * pitch - 8 - area.h)))
+        clip = gfx.get_clip(surf)
+        gfx.set_clip(surf, area.inflate(10, 10))
+        for i, r_ in enumerate(self.rows):
+            r = pygame.Rect(area.x, area.y + i * pitch - int(self.scroll), area.w, self.ROW)
+            if r.bottom < area.y - 10 or r.top > area.bottom + 10:
+                continue
+            gfx.card(surf, r, i == self.sel, 12)
+            if r_["dir"]:
+                gfx.rrect(surf, gfx.ACCENT_DIM, (r.x + 20, r.centery - 14, 38, 28), 6)
+                gfx.rrect(surf, gfx.ACCENT, (r.x + 20, r.centery - 18, 18, 8), 3)
+                gfx.text(surf, r_["name"], (r.x + 76, r.centery), 20, bold=True, anchor="midleft", max_w=r.w - 200)
+                gfx.text(surf, ">", (r.right - 28, r.centery), 24, gfx.FAINT, anchor="center")
+            else:
+                gfx.rrect(surf, gfx.PANEL_HI, (r.x + 20, r.centery - 16, 34, 32), 6)
+                ext = os.path.splitext(r_["name"])[1][1:].upper()[:4]
+                gfx.text(surf, ext, (r.x + 37, r.centery), 12, gfx.ACCENT, bold=True, anchor="center")
+                gfx.text(surf, r_["name"], (r.x + 76, r.y + 10), 19, bold=True, max_w=r.w - 330)
+                gfx.text(surf, time.strftime("%Y-%m-%d %H:%M", time.localtime(r_["mtime"])), (r.x + 76, r.y + 38),
+                         14, gfx.DIM)
+                gfx.text(surf, human_size(r_["size"]), (r.right - 170, r.centery), 16, gfx.DIM, anchor="midright")
+                b = pygame.Rect(r.right - 16 - 130, r.centery - 22, 130, 44)
+                gfx.button(surf, b, "Install", self.t, primary=True, size=17)
+                self.add_hit(b, (lambda k=i: self.activate(k)))
+            self.add_hit(r.clip(area), (lambda k=i: (setattr(self, "sel", k), self.activate(k))
+                                        if self.rows[k]["dir"] else setattr(self, "sel", k)))
+        gfx.set_clip(surf, clip)
+        gfx.scrollbar(surf, area, self.scroll, len(self.rows) * pitch - 8, area.h, gap=8)

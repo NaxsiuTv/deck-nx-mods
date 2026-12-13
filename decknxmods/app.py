@@ -425,6 +425,7 @@ def _selftest() -> int:
         lambda: screens.GameFormScreen(app, None),
         lambda: screens.DownloadsScreen(app),
         lambda: gamescreen.GameScreen(app, g),
+        lambda: extra.FilePicker(app, os.path.expanduser("~"), lambda p: None),
         lambda: screens.ModDetailScreen(app, g, sample),
         lambda: base.KeyboardDialog(app, "Test", "abc", lambda v: None, secret=True),
         lambda: base.MenuDialog(app, "Menu", [("A", None), ("B", None)], message="msg"),
