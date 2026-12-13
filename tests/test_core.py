@@ -2287,7 +2287,11 @@ def test_no_secrets_committed_and_disclaimer_present():
     readme = (root / "README.md").read_text(encoding="utf-8")
     assert DISCLAIMER in readme.replace("\n> ", " ").replace("\r", "") or "not\n> affiliated" in readme
     assert "unofficial, community-made open-source mod manager" in DISCLAIMER
-    assert (root / "LICENSE").read_text(encoding="utf-8").startswith("MIT License")
+    lic = (root / "LICENSE").read_text(encoding="utf-8")
+    assert "GNU GENERAL PUBLIC LICENSE" in lic[:200] and "Version 3, 29 June 2007" in lic[:200]
+    assert len(lic) > 30000                                              # the full official text, not a stub
+    assert "GNU General Public License v3.0" in readme and "Trademark & Naming Notice" in readme
+    assert "MIT" not in readme.split("## License")[1].split("## Trademark")[0].replace("remit", "")
     from decknxmods.ui import screens
     import inspect
     src = inspect.getsource(screens.SettingsScreen)

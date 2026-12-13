@@ -1,5 +1,7 @@
 # DeckNxMods
 
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+
 A full-screen [Nexus Mods](https://www.nexusmods.com) manager for the **Steam Deck** (SteamOS, Linux x86_64),
 built to run in **Gaming Mode** as a non-Steam game. Dark graphite UI with a magenta accent, usable with the
 built-in controls, any number of external pads, or the touch screen alone.
@@ -36,6 +38,12 @@ built-in controls, any number of external pads, or the touch screen alone.
 - **Steam** - Steam libraries are detected automatically, including the SD card.
 - **`nxm://` links** - the "Mod Manager Download" button on Nexus (Desktop Mode) hands the file to the running
   app (this is the way to install with a Free account).
+
+### New in 0.5.12
+
+- **Remove all mods** (Options) works on enabled mods in one step and refreshes the home counter at once.
+- **License is now GPLv3** (was MIT); a Trademark & Naming Notice protects the name and artwork.
+- The Settings > About screen and this README carry a non-affiliation notice for Nexus Mods.
 
 ### New in 0.5.11
 
@@ -369,5 +377,14 @@ Please also support the mod authors on [Nexus Mods](https://www.nexusmods.com) -
 
 ## License
 
-MIT. The bundled 7-Zip is under GNU LGPL + the unRAR restriction (`bin/7zip-License.txt`).
+DeckNxMods is free software under the **GNU General Public License v3.0** (see [LICENSE](LICENSE)): you may use,
+study, modify and redistribute it, and any distributed modification must stay under the GPLv3 with its source
+available. The bundled 7-Zip is under GNU LGPL + the unRAR restriction (`bin/7zip-License.txt`).
 The Noto Sans font is under the SIL Open Font License.
+
+## Trademark & Naming Notice
+
+The source code is licensed under the GPLv3, but the name **"DeckNxMods"** and the official app artwork and icons
+are not part of that license: they are reserved for official releases from this repository. If you publish a fork or
+a modified build, give it a distinct name and its own icon, and do not present it as the official DeckNxMods.
+DeckNxMods is unofficial and not affiliated with or endorsed by Nexus Mods.
