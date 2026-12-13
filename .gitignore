@@ -7,3 +7,5 @@ release/
 third_party/
 *.spec
 decknxmods/data/fonts/
+
+graphify-out/

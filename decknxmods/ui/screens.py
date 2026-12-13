@@ -247,8 +247,7 @@ class HomeScreen(Screen):
             who = "No API key - open Settings"
         self.draw_header(surf, APP_NAME, back_label="Exit")
         # compact touch shortcuts in the header
-        sb = pygame.Rect(W - 24 - 124, (HEADER_H - gfx.BTN_H) // 2, 124, gfx.BTN_H)
-        _small_button(self, surf, sb, "Settings", self.open_settings, primary=True, size=17)
+        sb = pygame.Rect(W - 24, (HEADER_H - gfx.BTN_H) // 2, 0, gfx.BTN_H)    # right edge anchor for Downloads
         n_act = self.app.downloads.active_count()
         label = f"Downloads ({n_act})" if n_act else "Downloads"
         db = pygame.Rect(sb.x - 10 - (gfx.text_size(label, 17, True)[0] + 36), sb.y,
@@ -892,6 +891,8 @@ class SettingsScreen(Screen):
                           "~/Downloads/DeckNxMods-backup-<date>.zip (mod files are not included)."),
                 dict(kind="button", label="Import Backup", button="Import", fn=self.import_backup,
                      desc="Restores a backup zip. Your current API key can be kept."),
+            ]),
+            ("Updates & About", [
                 dict(kind="button", label="App updates", button="Check",
                      value=self._update_text(), color=gfx.OK if self.app.update_available else gfx.DIM,
                      fn=self.app.check_update, desc="Checks GitHub Releases for a newer DeckNxMods. "
@@ -902,6 +903,14 @@ class SettingsScreen(Screen):
                      "restarts DeckNxMods."),
                 dict(kind="info", label="Version", value=f"{APP_NAME} {__version__}", button="About",
                      fn=self.about, desc="Data folder: " + config.DATA_DIR),
+                dict(kind="button", label="GitHub Token", value=self._token_text(), button="Edit",
+                     fn=self.edit_token,
+                     desc="Only needed when releases come from a private repository: a GitHub personal access "
+                          "token with read access. Stored only on this device. The editor has Steam keyboard, "
+                          "Paste and Clear buttons."),
+                dict(kind="button", label="Paste GitHub token from clipboard", button="Paste", fn=self.paste_token,
+                     button2="Clear", fn2=self.clear_token,
+                     desc="Copy the token in a browser first, then paste it here. Clear removes the saved token."),
             ]),
         ]
 
@@ -1133,6 +1142,40 @@ class SettingsScreen(Screen):
                                      ", ".join(self.app.settings.extra_library_paths), done,
                                      placeholder="/run/media/deck/SD/SteamLibrary"))
 
+    # ------------------------------------------------------------ GitHub token
+    def _token_text(self) -> str:
+        t = self.app.settings.github_token
+        return (t[:11] + "\u2022" * 6) if t else "not set"
+
+    def _set_token(self, v: str) -> None:
+        v = v.strip()
+        self.app.settings.github_token = v
+        self.app.settings.save()
+        if v:
+            log.register_secret(v)
+
+    def edit_token(self):
+        self.app.push(KeyboardDialog(self.app, "GitHub token", self.app.settings.github_token,
+                                     lambda v: self._set_token(v), secret=True,
+                                     placeholder="github_pat_...",
+                                     help_text="Tip: use Paste, or Steam + X to open Steam's keyboard."))
+
+    def paste_token(self):
+        t = read_clipboard().strip().split()
+        t = t[0] if t else ""
+        if len(t) < 20:
+            self.app.toast("The clipboard does not contain a GitHub token", "warn", 5)
+            return
+        self._set_token(t)
+        self.app.toast("GitHub token pasted", "ok")
+
+    def clear_token(self):
+        if not self.app.settings.github_token:
+            self.app.toast("There is no GitHub token to clear", "info")
+            return
+        self._set_token("")
+        self.app.toast("GitHub token cleared", "ok")
+
     def _update_text(self) -> str:
         a = self.app
         if a.update_state:
@@ -1241,7 +1284,7 @@ class SettingsScreen(Screen):
     # ----------------------------------------------------------------- draw
     def draw(self, surf):
         surf.fill(gfx.BG)
-        self.draw_header(surf, "Settings", "Account, downloads, display and diagnostics")
+        self.draw_header(surf, "Settings", "Account, downloads, display, diagnostics and updates")
         cats = self.categories()
         top = CONTENT_TOP + 16
         left = pygame.Rect(32, top, 290, CONTENT_BOTTOM - top - 12)

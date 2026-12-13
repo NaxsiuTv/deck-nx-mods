@@ -30,6 +30,14 @@ built-in controls, any number of external pads, or the touch screen alone.
 - **`nxm://` links** - the "Mod Manager Download" button on Nexus (Desktop Mode) hands the file to the running
   app (this is the way to install with a Free account).
 
+### New in 0.5.6
+
+- **Settings > Updates & About** - version, update check, **Update & Restart** and the data folder moved out of
+  Diagnostics. New **GitHub Token** field (Edit with Steam keyboard, Paste, Clear) for private release repositories;
+  update checks and downloads send it as a Bearer token and fetch assets through the GitHub API.
+- **One Settings button** - the duplicate header button on the home screen is gone (`Y` still opens Settings).
+- **Load Order counter** - `Load Order (N in conflict)` counts only conflicts that are still unresolved.
+
 ### New in 0.5.5
 
 - **Search by name that works** - `sana`, `sana the healing sign`, `killable guards` all find their mods. Punctuation and

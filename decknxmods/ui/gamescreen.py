@@ -99,6 +99,7 @@ class GameScreen(Screen):
         self.selected: set[str] = set()      # Downloads: ticked archive paths
         self.conflicts_only = False
         self.conflict_idx: dict = {}
+        self.unresolved_n = 0                # conflicting pairs not yet settled by a rule (same as Health)
         self.manage_last = "mine"
         self._post_fix = False
         self.load()
@@ -126,6 +127,7 @@ class GameScreen(Screen):
         self.error = ""
         self.grab = False
         self.req += 1                      # any answer still on its way for another tab is stale now
+        self._refresh_unresolved()
         if not more:
             self.items, self.total = [], 0
             self.grid.sel, self.grid.target, self.grid.scroll = 0, 0, 0
@@ -228,6 +230,16 @@ class GameScreen(Screen):
             self.cols_err = str(e)
 
         run_async(self.app, fetch, ok, err)
+
+    def _refresh_unresolved(self) -> None:
+        try:
+            if self.app.mods.orderable(self.game):
+                state = rules.pair_state(self.app.mods, self.game)
+                self.unresolved_n = sum(1 for v in state.values() if v == "unresolved")
+            else:
+                self.unresolved_n = 0
+        except Exception as e:  # noqa: BLE001
+            log.warning("conflict count unavailable: %s", e)
 
     def _order_data(self):
         mm = self.app.mods
@@ -1042,6 +1054,7 @@ class GameScreen(Screen):
         def done(res):
             self.busy = False
             self.items, self.conflict_idx = res
+            self._refresh_unresolved()
             self.list_sel = next((i for i, m in enumerate(self.items) if m.key == key), self.list_sel)
 
         def fail(e):
@@ -1577,8 +1590,8 @@ class GameScreen(Screen):
                 if tid not in MANAGE:
                     continue
                 text = label
-                if tid == "order" and self.conflict_idx:
-                    text += f"  ({len(self.conflict_idx)} in conflict)"
+                if tid == "order" and self.unresolved_n:
+                    text += f"  ({self.unresolved_n} in conflict)"
                 tw = gfx.text_size(text, 16, True)[0] + 32
                 r = pygame.Rect(x, y2, tw, 40)
                 active = tid == cur
