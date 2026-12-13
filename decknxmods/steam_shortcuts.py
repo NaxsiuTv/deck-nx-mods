@@ -76,6 +76,40 @@ def shortcut_id(exe: str, name: str) -> int:
 DEFAULT_LAUNCH_OPTIONS = "DECKNXMODS_SIZE=1280x800 %command%"
 
 
+GRID_NAMES = {"cover.png": "{sid}p", "header.png": "{sid}", "hero.png": "{sid}_hero", "logo.png": "{sid}_logo",
+              "icon.png": "{sid}_icon"}
+_STALE_EXT = (".png", ".jpg", ".jpeg", ".webp")
+
+
+def install_grid_art(cfg: str, sid: int, art_dir: str) -> int:
+    """Copy the brand artwork into <userdata>/config/grid, REPLACING what is there - including an older image of
+    the same slot saved with another extension (Steam would otherwise keep showing that one). Returns files written."""
+    grid = os.path.join(cfg, "grid")
+    os.makedirs(grid, exist_ok=True)
+    n = 0
+    for src, stem in GRID_NAMES.items():
+        s = os.path.join(art_dir, src)
+        if not os.path.isfile(s):
+            continue
+        stem = stem.format(sid=sid)
+        for ext in _STALE_EXT:
+            old = os.path.join(grid, stem + ext)
+            if ext != ".png" and os.path.isfile(old):
+                os.unlink(old)
+        dst = os.path.join(grid, stem + ".png")
+        shutil.copyfile(s, dst + ".tmp")
+        os.replace(dst + ".tmp", dst)
+        n += 1
+    return n
+
+
+def refresh_art(exe_path: str, art_dir: str, name: str = APP_NAME) -> int:
+    """Re-install the artwork for an EXISTING shortcut (no shortcuts.vdf change, safe while Steam runs)."""
+    sid = shortcut_id(f'"{exe_path}"', name)
+    return sum(install_grid_art(cfg, sid, art_dir) for cfg in userdata_config_dirs()
+               if os.path.isfile(os.path.join(cfg, "shortcuts.vdf")))
+
+
 def add_shortcut(exe_path: str, art_dir: str | None = None, name: str = APP_NAME,
                  launch_options: str = "") -> list[str]:
     """Add or update the shortcut for every Steam user. Returns the files written.
@@ -136,13 +170,5 @@ def add_shortcut(exe_path: str, art_dir: str | None = None, name: str = APP_NAME
         written.append(path)
 
         if art_dir and os.path.isdir(art_dir):
-            grid = os.path.join(cfg, "grid")
-            os.makedirs(grid, exist_ok=True)
-            mapping = {"cover.png": f"{sid}p.png", "header.png": f"{sid}.png",
-                       "hero.png": f"{sid}_hero.png", "logo.png": f"{sid}_logo.png",
-                       "icon.png": f"{sid}_icon.png"}
-            for src, dst in mapping.items():
-                s = os.path.join(art_dir, src)
-                if os.path.isfile(s):
-                    shutil.copy2(s, os.path.join(grid, dst))
+            install_grid_art(cfg, sid, art_dir)
     return written

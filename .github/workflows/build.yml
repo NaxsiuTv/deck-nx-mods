@@ -78,6 +78,9 @@ jobs:
           dist/DeckNxMods/DeckNxMods --selftest
           dist/DeckNxMods/DeckNxMods --export-art "${{ runner.temp }}/art"
           ls -l "${{ runner.temp }}/art"
+          for f in icon cover header hero logo; do test -s "${{ runner.temp }}/art/$f.png"; done
+          for f in icon icon-64 cover header hero logo wordmark; do test -s "dist/DeckNxMods/_internal/decknxmods/data/brand/$f.png"; done
+          dist/DeckNxMods/DeckNxMods --refresh-steam-art
 
       - name: Assemble package
         id: pkg

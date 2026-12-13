@@ -656,6 +656,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--register-nxm", action="store_true", help="register DeckNxMods as the nxm:// link handler")
     p.add_argument("--windowed", action="store_true", help="run in a window (development)")
     p.add_argument("--selftest", action="store_true", help="headless smoke test")
+    p.add_argument("--refresh-steam-art", action="store_true",
+                   help="re-install the artwork of the existing Steam shortcut (used by install.sh on updates)")
     p.add_argument("--add-to-steam", action="store_true", help="add a Non-Steam Game shortcut (close Steam first)")
     p.add_argument("--set-api-key", action="store_true",
                    help="read a Nexus Mods API key from stdin and save it to settings.json (used by install.sh)")
@@ -683,6 +685,14 @@ def main(argv: list[str] | None = None) -> int:
         from . import art
         for path in art.export_art(args.export_art).values():
             print(path)
+        return 0
+    if args.refresh_steam_art:
+        os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+        from . import art, steam_shortcuts
+        art_dir = os.path.join(config.DATA_DIR, "art")
+        art.export_art(art_dir)
+        exe = os.path.abspath(sys.executable if getattr(sys, "frozen", False) else sys.argv[0])
+        print(f"Steam artwork refreshed ({steam_shortcuts.refresh_art(exe, art_dir)} file(s))")
         return 0
     if args.add_to_steam:
         os.environ.setdefault("SDL_VIDEODRIVER", "dummy")

@@ -41,6 +41,16 @@ built-in controls, any number of external pads, or the touch screen alone.
 - **`nxm://` links** - the "Mod Manager Download" button on Nexus (Desktop Mode) hands the file to the running
   app (this is the way to install with a Free account).
 
+### New in 0.5.13
+
+- **New neon artwork** - icon, window icon, Steam library art (cover, header, hero, logo) and the home-screen wordmark.
+  Installing or updating replaces the old library artwork, also when Steam is left running.
+- **Update button** - the home screen checks for a newer release at launch (silently, 6 s timeout) and shows
+  `Update vX.Y.Z` in the header (reach it with Up from the first game row).
+- **Witcher 3 folders** - wrapper folders (`<Name>-<ID>-<Ver>/`), `Mods/` casing and nested `mods/mods` are flattened
+  by Fix / Fix all; tracked paths follow, so nothing is falsely reported missing. Fix messages say why 0 items changed.
+- **Remove all mods** (Options) works on enabled mods in one step.
+
 ### New in 0.5.12
 
 - **Remove all mods** (Options) works on enabled mods in one step and refreshes the home counter at once.

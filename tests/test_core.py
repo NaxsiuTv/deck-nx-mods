@@ -2645,3 +2645,49 @@ def test_confirm_update_opens_release_page_when_not_installed(monkeypatch):
                           settings=SimpleNamespace(update_repo="x/y"))
     App.confirm_update(app)
     assert urls == ["https://github.com/x/y/releases/tag/v9.9.9"]
+
+
+def test_install_grid_art_replaces_old_artwork_and_other_extensions(tmp_path):
+    from decknxmods import art, steam_shortcuts as sc
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    cfg, sid = tmp_path / "cfg", 2147483777
+    grid = cfg / "grid"
+    grid.mkdir(parents=True)
+    (grid / f"{sid}p.png").write_bytes(b"OLD")
+    (grid / f"{sid}.jpg").write_bytes(b"OLD-JPG")                       # an older header saved as .jpg would win
+    (grid / "someone-elses-game.png").write_bytes(b"KEEP")
+    art_dir = tmp_path / "art"
+    art.export_art(str(art_dir))
+    assert sc.install_grid_art(str(cfg), sid, str(art_dir)) == 5
+    assert (grid / f"{sid}p.png").read_bytes() == (art_dir / "cover.png").read_bytes()
+    assert (grid / f"{sid}.png").read_bytes() == (art_dir / "header.png").read_bytes()
+    assert not (grid / f"{sid}.jpg").exists() and (grid / "someone-elses-game.png").read_bytes() == b"KEEP"
+    assert not list(grid.glob("*.tmp"))
+    assert sc.install_grid_art(str(cfg), sid, str(art_dir)) == 5      # idempotent
+
+
+def test_refresh_art_only_touches_existing_shortcuts(tmp_path, monkeypatch):
+    from decknxmods import art, steam_shortcuts as sc
+    cfg = tmp_path / "userdata" / "1" / "config"
+    cfg.mkdir(parents=True)
+    monkeypatch.setattr(sc, "userdata_config_dirs", lambda: [str(cfg)])
+    art_dir = tmp_path / "art"
+    art.export_art(str(art_dir))
+    assert sc.refresh_art("/x/DeckNxMods", str(art_dir)) == 0          # no shortcuts.vdf: nothing is created
+    (cfg / "shortcuts.vdf").write_bytes(sc.dumps({"shortcuts": {}}))
+    assert sc.refresh_art("/x/DeckNxMods", str(art_dir)) == 5
+    sid = sc.shortcut_id('"/x/DeckNxMods"', "DeckNxMods")
+    assert (cfg / "grid" / f"{sid}_hero.png").is_file()
+
+
+def test_build_config_bundles_brand_assets():
+    import pathlib
+    root = pathlib.Path(__file__).resolve().parent.parent
+    wf = (root / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+    assert '--add-data "decknxmods/data:decknxmods/data"' in wf        # the whole data dir, brand/ included
+    assert "decknxmods/data/brand" in wf and "--refresh-steam-art" in wf
+    assert "refresh-steam-art" in (root / "packaging" / "install.sh").read_text(encoding="utf-8")
+    ignore = (root / ".gitignore").read_text(encoding="utf-8")
+    assert "brand" not in ignore and "*.png" not in ignore              # the assets are tracked, not ignored
+    for n in ("icon", "icon-64", "cover", "header", "hero", "logo", "wordmark"):
+        assert (root / "decknxmods" / "data" / "brand" / f"{n}.png").is_file()
