@@ -1849,3 +1849,84 @@ def test_app_hide_and_restore_and_gaming_mode(env, monkeypatch):
     assert not App.gaming_mode()
     monkeypatch.setenv("XDG_CURRENT_DESKTOP", "gamescope")
     assert App.gaming_mode()
+
+
+# ------------------------------------------------------------------ home counter + mod page pill
+def test_home_counter_counts_only_local_mods(env):
+    tmp, config, games, mm = env
+    import json
+    # an unmodded game with a guessed layout: its "mods" folder holds base-game content, a stale registry holds
+    # entries adopted from it, and the Nexus catalog says the game has thousands of mods
+    gdir = tmp / "SaintsRow"
+    (gdir / "mods").mkdir(parents=True)
+    for i in range(25):
+        (gdir / "mods" / f"basegame{i}.dat").write_text("x")
+    g = games.GameProfile.from_dict({"id": "saintsrow", "name": "Saints Row", "nexus_domain": "saintsrow3remaster",
+                                     "mod_path": "mods", "install_mode": "root", "game_path": str(gdir),
+                                     "layout_guess": True})
+    stale = [{"key": f"ext-b{i}", "name": f"b{i}", "external": True, "files": [f"mods/basegame{i}.dat"]}
+             for i in range(25)]
+    with open(os.path.join(config.INSTALLED_DIR, "saintsrow.json"), "w") as fh:
+        json.dump({"mods": stale}, fh)
+    m = mm.ModManager(config.Settings())
+    assert m.installed_count(g) == 0 and m.scan_unmanaged(g) == []
+    assert "layout_guess" in g.to_dict() and "layout_guess" not in games.GameProfile.from_dict(
+        {"id": "x", "name": "x"}).to_dict()
+    from decknxmods.ui import screens
+    import inspect
+    assert '"{n} installed"' in inspect.getsource(screens.HomeScreen._draw_game).replace("f\"{n} installed\"",
+                                                                                          '"{n} installed"')
+
+
+def test_witcher3_counts_mods_and_dlc_but_not_vanilla(env):
+    tmp, config, games, mm = env
+    import json
+    gdir = tmp / "W3"
+    for d in ("mods/modA", "mods/modB", "dlc/dlcMyMod", "dlc/dlcOther", "dlc/dlc1", "dlc/dlc16", "dlc/bob", "dlc/ep1"):
+        (gdir / d).mkdir(parents=True)
+        (gdir / d / "f.bundle").write_text("x")
+    w3 = games.GameProfile.from_dict(next(g for g in games.load_games(discover=False) if g.id == "witcher3").to_dict())
+    w3.game_path = str(gdir)
+    assert w3.load_order == "witcher3" and not w3.layout_guess
+    with open(os.path.join(config.INSTALLED_DIR, "witcher3.json"), "w") as fh:     # one managed mod in mods/, one in dlc/
+        json.dump({"mods": [{"key": "a", "name": "A", "files": ["mods/modA/f.bundle"]},
+                            {"key": "d", "name": "D", "files": ["dlc/dlcMyMod/f.bundle"]}]}, fh)
+    m = mm.ModManager(config.Settings())
+    # registry 2 + unadopted modB + unadopted dlcOther; vanilla dlc1 / dlc16 / bob / ep1 never counted
+    assert m.installed_count(w3) == 4
+    assert m.installed_count(games.GameProfile.from_dict(
+        {**w3.to_dict(), "game_path": str(tmp / "nowhere")})) == 2
+
+
+def _detail_screen(monkeypatch):
+    from types import SimpleNamespace
+    from decknxmods.ui import screens
+    monkeypatch.setattr(screens, "run_async", lambda *a, **k: None)
+    opened, pushed = [], []
+    app = SimpleNamespace(client=None, open_url=opened.append, push=pushed.append, pop=lambda s: None,
+                          inputs=SimpleNamespace(text_mode=False))
+    g = screens.GameProfile.from_dict({"id": "w3", "name": "W3", "nexus_domain": "witcher3"})
+    return screens.ModDetailScreen(app, g, {"mod_id": 77, "name": "M"}), opened, pushed, screens
+
+
+def test_mod_page_pill_opens_nexus_tabs(env, monkeypatch):
+    scr, opened, pushed, screens = _detail_screen(monkeypatch)
+    from decknxmods.ui import input as inp
+    assert scr.TABS == ("Description",) and screens.ModDetailScreen.PILL == "Posts · Bugs · Logs · Stats"
+    scr.handle_action(inp.RB)
+    scr.handle_action(inp.LB)
+    assert scr.tab == 0                                                  # nothing to cycle into a stub tab
+    scr.handle_action(inp.Y)                                             # Y opens the quick-jump menu
+    labels = [label for label, _ in pushed[-1].items]
+    assert labels == ["Posts", "Bugs", "Logs", "Stats"]
+    for _, fn in pushed[-1].items:
+        fn()
+    base = "https://www.nexusmods.com/witcher3/mods/77?tab="
+    assert opened == [base + t for t in ("posts", "bugs", "logs", "stats")]
+    opened.clear()
+    scr.handle_action(inp.X)
+    assert opened == [base + "files"]
+    scr.focus = "sections"                                               # A on the focused pill opens it too
+    n = len(pushed)
+    scr.handle_action(inp.A)
+    assert len(pushed) == n + 1 and pushed[-1].title == "Mod page on Nexus Mods"

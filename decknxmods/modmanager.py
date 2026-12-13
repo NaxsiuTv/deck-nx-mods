@@ -24,6 +24,7 @@ JUNK_EXT = (".txt", ".md", ".url", ".html", ".htm", ".pdf", ".jpg", ".jpeg", ".p
             ".gif", ".bmp", ".nfo", ".rtf", ".doc", ".docx")
 JUNK_NAMES = ("__macosx", ".ds_store", "thumbs.db", "desktop.ini")
 ORDER_PREFIX = re.compile(r"^\d{3}_")
+WITCHER_VANILLA_DLC = re.compile(r"^(dlc\d+|bob|ep1)$", re.I)
 FOMOD_ERRORS = (_ET.ParseError, ValueError, OSError, KeyError, IndexError)
 
 
@@ -621,32 +622,62 @@ class ModManager:
         return len(mods)
 
     # ------------------------------------------------- hand-installed mods
-    def scan_unmanaged(self, game: GameProfile) -> list[InstalledMod]:
-        """Adopt mods that were dropped into the game's mods folder by hand / other tools."""
+    def _unmanaged_units(self, game: GameProfile, mods: list[InstalledMod]) -> tuple[str, dict[str, list[str]]]:
+        """(game root, {unit name: files}) found in the game's mods folder that no registry entry owns."""
         root = game.game_dir(self.settings.extra_library_paths)
-        if not root or game.shared_mod_dir:       # a shared folder (e.g. Skyrim "Data") holds base-game files
-            return []
+        if not root or game.shared_mod_dir or game.layout_guess or not game.managed:
+            return root or "", {}                  # shared / guessed folders may hold base-game files
         md = os.path.join(root, *game.mod_path.strip("/").split("/"))
         if not os.path.isdir(md):
-            return []
+            return root, {}
+        managed = {f for m in mods for f in m.files}
+        units: dict[str, list[str]] = {}
+        for dirpath, dirs, files in os.walk(md):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            for fn in files:
+                if fn.startswith(".") or fn.lower() in JUNK_NAMES or fn.endswith(".part"):
+                    continue
+                full = os.path.join(dirpath, fn)
+                if os.path.islink(full):
+                    continue
+                rel = os.path.relpath(full, root).replace(os.sep, "/")
+                if rel in managed:
+                    continue
+                parts = os.path.relpath(full, md).replace(os.sep, "/").split("/")
+                unit = parts[0] if len(parts) > 1 else os.path.splitext(parts[0])[0]
+                units.setdefault(unit, []).append(rel)
+        return root, units
+
+    def installed_count(self, game: GameProfile) -> int:
+        """Mods really present for the game: registry entries plus hand-dropped ones in its mod folders.
+
+        Never a Nexus total, never base-game content (vanilla ``dlc/`` packs, files of a guessed mods folder).
+        """
+        mods = self.list(game)
+        if game.layout_guess:                      # an auto-adopted "mods" folder of a guessed layout is not trusted
+            mods = [m for m in mods if not m.external]
+        n = len(mods)
+        with self.lock:
+            n += len(self._unmanaged_units(game, mods)[1])
+            if game.load_order == "witcher3":      # Witcher 3 mods live in mods/ and dlc/ (skip the vanilla packs)
+                root = game.game_dir(self.settings.extra_library_paths)
+                owned = {f.split("/")[1].lower() for m in mods for f in m.files if f.lower().startswith("dlc/")
+                         and f.count("/") >= 2}
+                try:
+                    names = os.listdir(os.path.join(root, "dlc")) if root else []
+                except OSError:
+                    names = []
+                n += sum(1 for d in names if not d.startswith(".") and not WITCHER_VANILLA_DLC.match(d)
+                         and d.lower() not in owned and os.path.isdir(os.path.join(root, "dlc", d)))
+        return n
+
+    def scan_unmanaged(self, game: GameProfile) -> list[InstalledMod]:
+        """Adopt mods that were dropped into the game's mods folder by hand / other tools."""
         with self.lock:
             mods = self.list(game)
-            managed = {f for m in mods for f in m.files}
-            units: dict[str, list[str]] = {}
-            for dirpath, dirs, files in os.walk(md):
-                dirs[:] = [d for d in dirs if not d.startswith(".")]
-                for fn in files:
-                    if fn.startswith(".") or fn.lower() in JUNK_NAMES or fn.endswith(".part"):
-                        continue
-                    full = os.path.join(dirpath, fn)
-                    if os.path.islink(full):
-                        continue
-                    rel = os.path.relpath(full, root).replace(os.sep, "/")
-                    if rel in managed:
-                        continue
-                    parts = os.path.relpath(full, md).replace(os.sep, "/").split("/")
-                    unit = parts[0] if len(parts) > 1 else os.path.splitext(parts[0])[0]
-                    units.setdefault(unit, []).append(rel)
+            root, units = self._unmanaged_units(game, mods)
+            if not units:
+                return []
             taken = {m.key for m in mods}
             new = []
             for unit, rels in sorted(units.items()):

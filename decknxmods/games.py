@@ -32,6 +32,7 @@ class GameProfile:
     engine: str = ""                         # detected from the install folder (runtime only, never saved)
     logic_mods: str = ""                     # Unreal: LogicMods folder found next to ~mods (runtime only)
     discovered: bool = False                 # found automatically in a Steam library (runtime only)
+    layout_guess: bool = False               # mod folder is a generic guess (no engine / profile): never adopt its files
 
     @classmethod
     def from_dict(cls, d: dict, builtin: bool = False) -> "GameProfile":
@@ -61,6 +62,8 @@ class GameProfile:
     def to_dict(self) -> dict:
         d = asdict(self)
         d.pop("discovered", None)
+        if not d.get("layout_guess"):
+            d.pop("layout_guess", None)
         d.pop("builtin", None)
         d.pop("catalog", None)
         d.pop("engine", None)
@@ -149,6 +152,7 @@ def profile_from_folder(path: str, nexus_games: list | None = None, extra_paths:
     nx = discovery.resolve_nexus(info["name"], nexus_games if nexus_games is not None
                                  else discovery.load_nexus_cache())
     layout = info["layout"] or (engine.default_layout() if nx else {})
+    guessed = bool(nx) and not info["layout"]
     d = {"id": slugify(info["name"]), "name": info["name"], "steam_appid": info["steam_appid"],
          "nexus_domain": (nx or {}).get("domain_name", ""), "game_path": info["path"],
          "mod_path": layout.get("mod_path", ""), "install_mode": layout.get("install_mode", "subfolder"),
@@ -156,6 +160,7 @@ def profile_from_folder(path: str, nexus_games: list | None = None, extra_paths:
          "strip_prefixes": layout.get("strip_prefixes", [])}
     g = GameProfile.from_dict(d)
     g.engine = layout.get("engine", "")
+    g.layout_guess = guessed
     return g
 
 

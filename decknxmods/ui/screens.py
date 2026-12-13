@@ -151,12 +151,18 @@ class HomeScreen(Screen):
     def refresh(self) -> None:
         self.app.reload_games()
         self.detected = {}
-        self.counts = {g.id: len(self.app.mods.list(g)) for g in self.app.games}
+        self.counts = {g.id: len(self.app.mods.list(g)) for g in self.app.games if not g.layout_guess}
 
         def detect():
-            return {g.id: g.game_dir(self.app.settings.extra_library_paths) for g in self.app.games}
+            games = list(self.app.games)
+            paths = {g.id: g.game_dir(self.app.settings.extra_library_paths) for g in games}
+            return paths, {g.id: self.app.mods.installed_count(g) for g in games}
 
-        run_async(self.app, detect, lambda d: setattr(self, "detected", d))
+        def done(res):
+            self.counts = res[1]
+            self.detected = res[0]
+
+        run_async(self.app, detect, done)
 
     def on_resume(self) -> None:
         self.refresh()
@@ -324,7 +330,7 @@ class HomeScreen(Screen):
             status, col = "Not found in Steam", gfx.WARN
         gfx.circle(surf, col, (r.x + 22, y + 42), 5)
         gfx.text(surf, status, (r.x + 34, y + 32), 16, col)
-        gfx.text(surf, f"{n} mod{'s' if n != 1 else ''}", (r.right - 16, y + 32), 16, gfx.DIM, anchor="topright")
+        gfx.text(surf, f"{n} installed", (r.right - 16, y + 32), 16, gfx.DIM, anchor="topright")
         gfx.text(surf, f"nexusmods.com/{g.nexus_domain}" if g.nexus_domain else "Not listed on Nexus Mods",
                  (r.x + 16, y + 56), 15, gfx.FAINT, max_w=r.w - 32)
 
@@ -336,9 +342,9 @@ CATEGORY_LABELS = {"MAIN": "Main file", "OPTIONAL": "Optional", "UPDATE": "Updat
 
 class ModDetailScreen(Screen):
     ORDER = ("gal", "dl", "sel", "page")
-    TABS = ("Description", "Posts", "Bugs")
-    SECTION_LINKS = (("Files", "files"), ("Images", "images"), ("Videos", "videos"), ("Stats", "stats"),
-                     ("Logs", "logs"))
+    TABS = ("Description",)                    # LB / RB only cycle real views; Nexus pages open from the pill
+    PILL = "Posts \u00b7 Bugs \u00b7 Logs \u00b7 Stats"
+    SECTIONS = (("Posts", "posts"), ("Bugs", "bugs"), ("Logs", "logs"), ("Stats", "stats"))
 
     def __init__(self, app, game: GameProfile, mod: dict):
         super().__init__(app)
@@ -350,7 +356,7 @@ class ModDetailScreen(Screen):
         self.files_loading = True
         self.error = ""
         self.focus = "dl"      # gal | dl | sel | page | desc
-        self.tab = 0           # 0 = Description, 1 = Posts, 2 = Bugs
+        self.tab = 0           # index into TABS
         self.gal_i = 0
         self.file_id = 0       # chosen file
         self.desc_scroll = 0.0
@@ -403,24 +409,30 @@ class ModDetailScreen(Screen):
         self.file_id = pick["file_id"] if pick else 0
 
     def hints(self):
-        return [("A", "Select"), ("X", "Mod page"), ("B", "Back")]
+        return [("A", "Select"), ("X", "Files"), ("Y", "Posts / Bugs"), ("B", "Back")]
 
     def handle_action(self, a: str) -> None:
         if a == inp.B:
             self.close()
         elif a == inp.LEFT:
-            if self.focus == "desc":
+            if self.focus == "sections":
+                self.focus = "desc"
+            elif self.focus == "desc":
                 self.focus = "dl"
             elif self.focus == "gal":
                 self.gal_step(-1)
         elif a == inp.RIGHT:
             if self.focus == "gal":
                 self.gal_step(1)
-            else:
+            elif self.focus == "desc":
+                self.focus = "sections"
+            elif self.focus != "sections":
                 self.focus = "desc"
         elif a in (inp.UP, inp.DOWN):
             d = -1 if a == inp.UP else 1
-            if self.focus == "desc":
+            if self.focus == "sections":
+                self.focus = "desc"
+            elif self.focus == "desc":
                 self.desc_scroll = max(0.0, self.desc_scroll + d * 52)
             else:
                 i = self.ORDER.index(self.focus)
@@ -430,17 +442,20 @@ class ModDetailScreen(Screen):
             self.desc_scroll = 0.0
         elif a == inp.A:
             {"gal": self.open_gallery, "dl": self.download_chosen, "sel": self.pick_file, "page": self.open_page,
-             "desc": lambda: None}[self.focus]()
+             "desc": lambda: None, "sections": self.sections_menu}[self.focus]()
         elif a == inp.X:
             self.open_page()
         elif a == inp.Y:
-            self.toggle_old()
+            self.sections_menu()
 
     def open_page(self) -> None:
         self.app.open_url(f"https://www.nexusmods.com/{self.game.nexus_domain}/mods/{self.mod['mod_id']}?tab=files")
 
-    def open_bugs_page(self) -> None:
-        self.open_section("bugs")
+    def sections_menu(self) -> None:
+        """Quick jump to the parts of the Nexus mod page the public API does not expose."""
+        items = [(label, (lambda t=tab: self.open_section(t))) for label, tab in self.SECTIONS]
+        self.app.push(MenuDialog(self.app, "Mod page on Nexus Mods", items, width=520,
+                                 message="Opens the page in the browser."))
 
     def open_section(self, tab: str) -> None:
         self.app.open_url(f"https://www.nexusmods.com/{self.game.nexus_domain}/mods/{self.mod['mod_id']}?tab={tab}")
@@ -602,11 +617,16 @@ class ModDetailScreen(Screen):
             gfx.text(surf, name, tr.center, 18, gfx.TEXT, bold=True, anchor="center")
             self.add_hit(tr, (lambda k=i: (setattr(self, "tab", k), setattr(self, "desc_scroll", 0.0))))
             tx = tr.right + 10
+        pw = gfx.text_size(self.PILL, 17, True)[0] + 40
+        pill = pygame.Rect(tx, right.y + 70, pw, 40)
+        gfx.rrect(surf, gfx.PANEL_HI, pill, 20)
+        gfx.rrect(surf, gfx.ACCENT if self.focus == "sections" else gfx.LINE, pill, 20,
+                  width=2 if self.focus == "sections" else 1)
+        gfx.text(surf, self.PILL, pill.center, 17, gfx.TEXT, bold=True, anchor="center")
+        if self.focus == "sections":
+            gfx.focus_ring(surf, pill, self.t, 20)
+        self.add_hit(pill, lambda: (setattr(self, "focus", "sections"), self.sections_menu()))
         inner = pygame.Rect(right.x + 22, right.y + 124, right.w - 44, right.h - 138)
-        if self.tab in (1, 2):
-            self._draw_bugs(surf, inner, "posts" if self.tab == 1 else "bugs")
-            self.add_hit(right, lambda: setattr(self, "focus", "desc"))
-            return
         if self.desc_lines is None and not self.loading:
             body = strip_markup(m.get("description") or "") or m.get("summary") or ""
             summary = m.get("summary") or ""
@@ -651,28 +671,6 @@ class ModDetailScreen(Screen):
             self.add_hit(r, (lambda kk=k: setattr(self, "gal_i", kk)))
         gfx.set_clip(surf, clip)
         return strip.y + th + 6
-
-    def _draw_bugs(self, surf, inner, kind: str = "bugs") -> None:
-        """Nexus does not expose a mod's posts or bug reports through its public API, so link to the site."""
-        what = {"posts": ("Posts", "The posts (comments) of a mod"), "bugs": ("Bugs", "Bug reports of a mod")}[kind]
-        lines = gfx.wrap(f"{what[1]} are only published on its Nexus Mods page - the public API does not provide "
-                         f"them. Open the {what[0]} tab there to read what other players say before you download "
-                         "it. (Collections do show their bug reports inside the app.)", 18, inner.w)
-        for i, ln in enumerate(lines):
-            gfx.text(surf, ln, (inner.x, inner.y + i * 26), 18, gfx.DIM)
-        y = inner.y + len(lines) * 26 + 20
-        b = pygame.Rect(inner.x, y, min(inner.w, 420), gfx.BTN_H + 4)
-        gfx.button(surf, b, f"Open {what[0].lower()} on Nexus Mods", self.t, primary=True, size=19)
-        self.add_hit(b, lambda: self.open_section(kind))
-        y = b.bottom + 26
-        gfx.text(surf, "OTHER SECTIONS OF THE MOD PAGE", (inner.x, y), 12, gfx.FAINT, bold=True)
-        x = inner.x
-        for label, tab in self.SECTION_LINKS:
-            w = gfx.text_size(label, 17, True)[0] + 36
-            r = pygame.Rect(x, y + 24, w, gfx.BTN_H)
-            gfx.button(surf, r, label, self.t, size=17)
-            self.add_hit(r, (lambda t=tab: self.open_section(t)))
-            x = r.right + 10
 
 
 # ======================================================================== downloads
