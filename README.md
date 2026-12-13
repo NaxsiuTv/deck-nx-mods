@@ -41,6 +41,13 @@ built-in controls, any number of external pads, or the touch screen alone.
 - **`nxm://` links** - the "Mod Manager Download" button on Nexus (Desktop Mode) hands the file to the running
   app (this is the way to install with a Free account).
 
+### New in 0.5.13.1
+
+- **Home header** - the DECKNXMODS wordmark is centred in the header, on the same centreline as Exit and Downloads, and
+  larger. `Update vX.Y.Z` sits just left of Downloads and never touches the logo.
+- **Artwork refreshes by itself** - Update & Restart now also replaces the Steam library artwork and the menu icon
+  (from this version on; no need to re-run `install.sh`).
+
 ### New in 0.5.13
 
 - **New neon artwork** - icon, window icon, Steam library art (cover, header, hero, logo) and the home-screen wordmark.

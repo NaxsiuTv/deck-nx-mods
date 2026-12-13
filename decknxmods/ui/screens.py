@@ -19,6 +19,7 @@ from .base import KeyboardDialog, MenuDialog, Screen, confirm, message, read_cli
 from .extra import GalleryViewer
 from .gfx import W, H, HEADER_H, FOOTER_H
 
+UPDATE_GAP = 12      # between the Update button and Downloads in the home header
 CONTENT_TOP = HEADER_H
 CONTENT_BOTTOM = H - FOOTER_H
 
@@ -299,10 +300,9 @@ class HomeScreen(Screen):
         _small_button(self, surf, db, label, self.open_downloads, size=17)
         self.update_rect = None
         if self.app.update_available:                       # only when a newer release exists
-            mark = gfx.brand_image("wordmark.png", HEADER_H - 14)
-            ux = 16 + 118 + 20 + (mark.get_width() if mark else 200) + 20      # right of the brand wordmark
             label = self.update_label()
-            ub = pygame.Rect(ux, sb.y, gfx.text_size(label, 18, True)[0] + 44, gfx.BTN_H)
+            uw = gfx.text_size(label, 18, True)[0] + 44
+            ub = pygame.Rect(db.x - UPDATE_GAP - uw, sb.y, uw, gfx.BTN_H)       # left of Downloads, never over the logo
             self.update_rect = ub
             pulse = 0.5 + 0.5 * math.sin(self.t * 3)
             gfx.rrect(surf, gfx.ACCENT_DIM, ub, 12)

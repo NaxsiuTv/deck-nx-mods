@@ -381,6 +381,29 @@ def brand_image(name: str, height: int):
     return _BRAND[key]
 
 
+def brand_ink(name: str, ink_h: int):
+    """A brand PNG cropped to its visible artwork (transparent margin removed) and scaled to `ink_h` px tall -
+    never larger than the source. Cached; None when the file is missing. Centre it by its own size."""
+    key = ("ink", name, ink_h)
+    if key not in _BRAND:
+        img = None
+        try:
+            from .. import art
+            src = pygame.image.load(art.brand_path(name)).convert_alpha()
+            box = pygame.mask.from_surface(src, 120).get_bounding_rects()
+            if box:
+                r = box[0].unionall(box[1:])
+                src = src.subsurface(r).copy()
+            if src.get_height() > ink_h:
+                k = ink_h / src.get_height()
+                src = pygame.transform.smoothscale(src, (max(1, round(src.get_width() * k)), ink_h))
+            img = src
+        except Exception:  # noqa: BLE001 - cosmetic
+            img = None
+        _BRAND[key] = img
+    return _BRAND[key]
+
+
 def glyph_surface(label: str, size: int = 30) -> pygame.Surface:
     """Controller glyph as an alpha surface in physical pixels, rendered at GLYPH_SS x and smooth-scaled down.
 

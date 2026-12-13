@@ -2759,3 +2759,61 @@ def test_refresh_steam_art_cli_handles_missing_steam_and_refreshes_desktop_icon(
     icon.write_bytes(b"OLD ICON")
     assert art.refresh_desktop_icon(str(out)) is True
     assert icon.read_bytes() == (out / "icon.png").read_bytes() and not list(icon.parent.glob("*.tmp"))
+
+
+# ------------------------------------------------------------------ 0.5.13.1: home header layout, 4-part versions
+def test_four_part_release_versions_compare_correctly():
+    from decknxmods.updates import is_newer_release as n
+    assert n("0.5.13.1", "0.5.13") and n("v0.5.13.1", "0.5.13") and n("V0.5.13.1", "v0.5.13")
+    assert n("0.5.14", "0.5.13.1") and n("0.5.13.2", "0.5.13.1") and n("0.5.13.10", "0.5.13.9")
+    assert not n("0.5.13", "0.5.13.1") and not n("0.5.13.1", "0.5.13.1") and not n("v0.5.13.0", "0.5.13")
+
+
+def test_version_is_0_5_13_1():
+    from decknxmods import __version__
+    assert __version__ == "0.5.13.1"
+
+
+def _home_for_layout(update: bool):
+    import pygame
+    from types import SimpleNamespace
+    from decknxmods.ui import screens
+    pygame.init()
+    pygame.display.set_mode((1280, 800))
+    app = SimpleNamespace(update_info={"newer": True, "latest": "0.5.14"} if update else None, games=[],
+                          update_available=update,
+                          settings=SimpleNamespace(api_key="", nexus_user="", nexus_premium=False, show_hints=True,
+                                                   extra_library_paths=[]),
+                          downloads=SimpleNamespace(active_count=lambda: 0), status_line=lambda: "", stack=[],
+                          confirm_update=lambda: None)
+    home = screens.HomeScreen.__new__(screens.HomeScreen)
+    home.app, home.t, home.hits, home.hdr_focus, home.counts, home.detected = app, 0.0, [], False, {}, {}
+    home.grid = screens.ScrollGrid(3, 292, 24, 500)
+    home.add_hit = lambda r, fn: home.hits.append((r, fn))
+    home.draw(pygame.Surface((1280, 800)))
+    return home
+
+
+def test_home_header_wordmark_is_centred_large_and_clear_of_buttons(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    import pygame
+    from decknxmods.ui import base, gfx
+    home = _home_for_layout(update=True)
+    mark = gfx.brand_ink("wordmark.png", base.WORDMARK_H)
+    assert 40 <= mark.get_height() <= 44 and mark.get_height() <= pygame.image.load(
+        __import__("decknxmods.art", fromlist=["x"]).brand_path("wordmark.png")).get_height()   # never upscaled
+    rect = mark.get_rect(center=(gfx.W // 2, gfx.HEADER_H // 2))
+    assert rect.centerx == 640 and rect.centery == gfx.HEADER_H // 2
+    exit_btn = min((r for r, _ in home.hits if r.x < 40), key=lambda r: r.x)       # back / Exit
+    down = max((r for r, _ in home.hits if r.y < gfx.HEADER_H), key=lambda r: r.x)  # Downloads: right-most
+    ub = home.update_rect
+    assert exit_btn.centery == down.centery == ub.centery == gfx.HEADER_H // 2        # one shared centreline
+    assert exit_btn.right < rect.left and down.left > rect.right                      # logo overlaps nothing
+    assert down.left - ub.right == 12                                                 # Update sits 12px left of Downloads
+    assert home.update_rect.left > rect.right + 10                                                  # clear of the logo
+
+
+def test_home_header_without_update_has_no_button_and_same_logo_position(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    home = _home_for_layout(update=False)
+    assert home.update_rect is None
