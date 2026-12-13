@@ -22,6 +22,12 @@ from .screens import GameFormScreen, ModDetailScreen, ScrollGrid, run_async, sta
 
 CONTENT_TOP = HEADER_H
 CONTENT_BOTTOM = H - FOOTER_H
+SCROLL_GAP = 8
+
+
+def scroll_clip(area):
+    """Clip for scrolling tab content: strictly below the fixed header/tab bar (horizontal slack for focus rings)."""
+    return area.inflate(12, 0)
 
 TABS = [("browse", "Browse"), ("mine", "My Mods"), ("order", "Load Order"), ("health", "Health"),
         ("updates", "Updates"), ("local", "Downloads")]
@@ -438,8 +444,8 @@ class GameScreen(Screen):
         if tab == "local":
             return [("A", "Install"), ("X", "Select"), ("Y", "View Mod / more")]
         if self.bfocus in ("cols", "h_cols") or self.view == "cols":
-            return [("A", "Open"), ("X", "Search"), ("Y", "Sort collections")]
-        return [("A", "Open"), ("X", "Search"), ("Y", "Sort mods")]
+            return [("A", "Open"), ("X", "Search"), ("Y", "Sort")]
+        return [("A", "Open"), ("X", "Search"), ("Y", "Sort")]
 
     def set_tab(self, tid: str) -> None:
         k = next((i for i, t in enumerate(TABS) if t[0] == tid), 0)
@@ -1604,6 +1610,7 @@ class GameScreen(Screen):
                 self.add_hit(r, (lambda t=tid: self.set_tab(t)))
                 x += tw + 8
             top += 46
+        top += SCROLL_GAP                                   # scrolled content never touches the fixed tab bar
         area = pygame.Rect(32, top, W - 64 - 14, CONTENT_BOTTOM - top - 10)
         if cur in LIST_TABS:
             self._draw_list(surf, area)
@@ -1697,7 +1704,7 @@ class GameScreen(Screen):
         shown = not self._cols_hidden()
         sc = int(g.scroll)
         clip = gfx.get_clip(surf)
-        gfx.set_clip(surf, area.inflate(12, 12))
+        gfx.set_clip(surf, scroll_clip(area))
         focus_page = not self.focus_tabs
         f = self.bfocus if focus_page else ""
         self._car_rect = None
@@ -1717,7 +1724,7 @@ class GameScreen(Screen):
             if self.cols:
                 registry = self.app.mods.collections(self.game)
                 c_clip = gfx.get_clip(surf)
-                gfx.set_clip(surf, car.clip(area).inflate(8, 8) if car.clip(area).h > 0 else car)
+                gfx.set_clip(surf, car.clip(scroll_clip(area)))
                 for i, c in enumerate(self.cols):
                     r = pygame.Rect(car.x - int(self.col_scroll) + i * (COL_CW + COL_GAP), car.y, COL_CW, COL_CH)
                     if r.right < car.x - 10 or r.x > car.right + 10:
@@ -1778,7 +1785,7 @@ class GameScreen(Screen):
         g.pad = 64
         sc = int(g.scroll)
         clip = gfx.get_clip(surf)
-        gfx.set_clip(surf, area.inflate(12, 12))
+        gfx.set_clip(surf, scroll_clip(area))
         focus_page = not self.focus_tabs
         chip_label = (COLLECTION_SORT_LABELS.get(self.col_sort, "Sort") if cols else SORT_LABELS.get(self.sort, "Sort"))
         text = f"{chip_label}  v"
@@ -1971,7 +1978,7 @@ class GameScreen(Screen):
                 self.list_scroll = top + ROW_H - area.h
         self.list_scroll = max(0.0, min(self.list_scroll, max(0, n * (ROW_H + 10) - area.h)))
         clip = gfx.get_clip(surf)
-        gfx.set_clip(surf, area.inflate(12, 12))
+        gfx.set_clip(surf, scroll_clip(area))
         for i, item in enumerate(rows):
             r = pygame.Rect(area.x, area.y + i * (ROW_H + 10) - int(self.list_scroll), area.w, ROW_H)
             if r.bottom < area.y - 10 or r.top > area.bottom + 10:

@@ -141,30 +141,38 @@ class Screen:
     def footer_hints(self) -> list[tuple[str, str]]:
         return self.hints()[:MAX_FOOTER_HINTS]
 
+    @staticmethod
+    def footer_layout(hints, width: int = W):
+        """[(btn, label, glyph_w, pill_w, font)] and total width; shrinks the pills until they fit `width`."""
+        for fs, pad in ((19, 1.0), (17, 0.7), (15, 0.5)):
+            pills, total = [], 0
+            for btn, label in hints:
+                gw = 30 if btn in gfx.BTN_COLORS else max(44, gfx.text_size(btn, 15, True)[0] + 20)
+                pw = int((14 + 10 + 18) * pad) + gw + gfx.text_size(label, fs, True)[0]
+                pills.append((btn, label, gw, pw, fs))
+                total += pw + 12
+            if total <= width - 48:
+                break
+        return pills, total
+
     def draw_footer(self, surf) -> None:
         y = H - FOOTER_H
         gfx.rrect(surf, gfx.BG2, (0, y, W, FOOTER_H), 0)
         gfx.line(surf, gfx.LINE, (0, y), (W, y))
         cy = y + FOOTER_H // 2
         hints = self.footer_hints() if getattr(self.app.settings, "show_hints", True) else []
-        pills = []
-        total = 0
-        for btn, label in hints:
-            gw = 30 if btn in gfx.BTN_COLORS else max(44, gfx.text_size(btn, 15, True)[0] + 20)
-            pw = 14 + gw + 10 + gfx.text_size(label, 19, True)[0] + 18
-            pills.append((btn, label, gw, pw))
-            total += pw + 12
+        pills, total = self.footer_layout(hints)
         status = self.app.status_line()
         room = W - 48 - total - 24
         if status and room > 140:
             gfx.text(surf, status, (24, cy), 17, gfx.DIM, anchor="midleft", max_w=room)
         x = W - 24
-        for btn, label, gw, pw in reversed(pills):
+        for btn, label, gw, pw, fs in reversed(pills):
             r = pygame.Rect(x - pw, cy - gfx.BTN_H // 2, pw, gfx.BTN_H)
             gfx.rrect(surf, gfx.PANEL, r, 12)
             gfx.rrect(surf, gfx.LINE, r, 12, width=1)
             gfx.button_glyph(surf, btn, (r.x + 14 + gw // 2, cy), 30)
-            gfx.text(surf, label, (r.x + 14 + gw + 10, cy), 19, gfx.TEXT, bold=True, anchor="midleft")
+            gfx.text(surf, label, (r.x + 14 + gw + 10, cy), fs, gfx.TEXT, bold=True, anchor="midleft")
             self.add_hit(r, (lambda b=btn: self.handle_action(_GLYPH_ACTION.get(b, b))))
             x = r.x - 12
 

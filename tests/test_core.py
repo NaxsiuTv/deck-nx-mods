@@ -1547,3 +1547,27 @@ def test_registry_remembers_game_path(env):
     m = mm.ModManager(config.Settings())
     m._save(g, [])
     assert config.read_json(os.path.join(config.INSTALLED_DIR, "zz.json"), {}).get("game_path") == str(d)
+
+
+def test_game_screen_scroll_area_stays_below_fixed_tabs():
+    import pygame
+    from decknxmods.ui import gamescreen as gs, gfx
+    tabs_bottom = gs.CONTENT_TOP + 10 + gfx.BTN_H
+    manage_tabs_bottom = tabs_bottom + 8 + 40
+    for top, tab_bottom in ((gs.CONTENT_TOP + 84, tabs_bottom), (gs.CONTENT_TOP + 84 + 46, manage_tabs_bottom)):
+        area = pygame.Rect(32, top + gs.SCROLL_GAP, gfx.W - 64 - 14, 400)
+        clip = gs.scroll_clip(area)
+        assert clip.top >= tab_bottom and clip.top >= gs.CONTENT_TOP + gfx.BTN_H   # nothing bleeds onto the tab bar
+        assert clip.left >= 0 and clip.right <= gfx.W and clip.bottom <= gs.CONTENT_BOTTOM
+
+
+def test_footer_hints_fit_in_screen_width():
+    from decknxmods.ui import gfx
+    from decknxmods.ui.base import Screen
+    import pygame
+    pygame.font.init()
+    longest = [("A", "Resolve / Fix"), ("X", "Enable / disable all"), ("Y", "View Mod / more")]
+    for hints in (longest, [("A", "Open"), ("X", "Search"), ("Y", "Sort")]):
+        pills, total = Screen.footer_layout(hints, 1280)
+        assert total + 24 <= 1280 - 24 + 12
+        assert sum(p[3] + 12 for p in pills) <= 1280 - 48
