@@ -452,6 +452,8 @@ def _selftest() -> int:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="DeckNxMods", description="Nexus Mods manager for Steam Deck")
     p.add_argument("url", nargs="?", help="nxm:// link (from 'Mod Manager Download')")
+    p.add_argument("--nxm", metavar="URL", help="queue an nxm:// link (what the .desktop handler passes)")
+    p.add_argument("--register-nxm", action="store_true", help="register DeckNxMods as the nxm:// link handler")
     p.add_argument("--windowed", action="store_true", help="run in a window (development)")
     p.add_argument("--selftest", action="store_true", help="headless smoke test")
     p.add_argument("--add-to-steam", action="store_true", help="add a Non-Steam Game shortcut (close Steam first)")
@@ -497,8 +499,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     config.ensure_dirs()
-    if args.url and args.url.lower().startswith("nxm://"):
-        nxm.enqueue(args.url)
+    if args.register_nxm:
+        from . import nxm_register
+        print("Registered:", nxm_register.register())
+        return 0
+    link = args.nxm or args.url
+    if link and link.lower().startswith("nxm://"):
+        nxm.enqueue(link)
         if not nxm.acquire_instance_lock():
             print("DeckNxMods is already running - the nxm link was handed over.")
             return 0

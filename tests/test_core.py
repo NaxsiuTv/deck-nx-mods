@@ -1013,3 +1013,80 @@ def test_file_picker_listing_and_navigation(tmp_path):
     fp.handle_action(inp.DOWN)
     fp.handle_action(inp.A)
     assert picked == [str(tmp_path / "a.zip")]
+
+
+# ------------------------------------------------------------------ v0.5.2
+def test_backup_roundtrip_and_secrets(env, tmp_path):
+    _, config, _, _ = env
+    import json
+    import zipfile
+    from decknxmods import backup
+    importlib.reload(backup)
+    os.makedirs(config.INSTALLED_DIR, exist_ok=True)
+    s = config.Settings.load()
+    s.api_key, s.parallel_downloads = "SECRET-KEY-1234567890", 3
+    s.save()
+    config.atomic_write_json(os.path.join(config.CONFIG_DIR, "games.json"), {"games": [{"id": "g"}]})
+    config.atomic_write_json(os.path.join(config.INSTALLED_DIR, "stellarblade.json"),
+                             {"mods": [], "profiles": {"Lite": {"enabled": [], "order": []}}})
+    safe = backup.export_backup(str(tmp_path / "safe.zip"))
+    full = backup.export_backup(str(tmp_path / "full.zip"), include_secrets=True)
+    names = zipfile.ZipFile(safe).namelist()
+    assert {"config/settings.json", "config/games.json", "installed/stellarblade.json", "backup.json"} <= set(names)
+    assert json.loads(zipfile.ZipFile(safe).read("config/settings.json"))["api_key"] == ""
+    assert json.loads(zipfile.ZipFile(full).read("config/settings.json"))["api_key"] == "SECRET-KEY-1234567890"
+    s.parallel_downloads, s.api_key = 1, "NEW-KEY-0987654321XYZ"
+    s.save()
+    os.remove(os.path.join(config.CONFIG_DIR, "games.json"))
+    assert backup.import_backup(safe, keep_current_secrets=True) >= 3
+    got = config.Settings.load()
+    assert got.parallel_downloads == 3 and got.api_key == "NEW-KEY-0987654321XYZ"      # key kept
+    assert os.path.exists(os.path.join(config.CONFIG_DIR, "games.json"))
+    backup.import_backup(full, keep_current_secrets=False)
+    assert config.Settings.load().api_key == "SECRET-KEY-1234567890"
+
+
+def test_backup_rejects_bad_files_and_traversal(env, tmp_path):
+    import zipfile
+    from decknxmods import backup
+    importlib.reload(backup)
+    junk = tmp_path / "x.zip"
+    junk.write_text("not a zip")
+    with pytest.raises(ValueError):
+        backup.import_backup(str(junk))
+    evil = tmp_path / "evil.zip"
+    with zipfile.ZipFile(evil, "w") as z:
+        z.writestr("backup.json", "{}")
+        z.writestr("config/../../escaped.txt", "x")
+    backup.import_backup(str(evil))
+    assert not (tmp_path / "escaped.txt").exists()
+    assert not os.path.exists(os.path.join(os.path.dirname(env[1].CONFIG_DIR), "escaped.txt"))
+
+
+def test_nxm_registration_files(env, monkeypatch, tmp_path):
+    from decknxmods import nxm_register
+    entry = nxm_register.desktop_entry("/opt/DeckNxMods/DeckNxMods")
+    assert 'Exec="/opt/DeckNxMods/DeckNxMods" --nxm %u' in entry
+    assert "MimeType=x-scheme-handler/nxm;" in entry
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    calls = []
+    monkeypatch.setattr(nxm_register.shutil, "which", lambda n: "/usr/bin/" + n)
+    monkeypatch.setattr(nxm_register.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
+    path = nxm_register.register("/x/DeckNxMods")
+    assert path == str(tmp_path / "applications" / "decknxmods.desktop") and os.path.isfile(path)
+    assert ["xdg-mime", "default", "decknxmods.desktop", "x-scheme-handler/nxm"] in calls
+
+
+def test_cli_nxm_flag_queues_link(env, monkeypatch):
+    import decknxmods.app as app_mod
+    from decknxmods import nxm
+    queued = []
+    monkeypatch.setattr(nxm, "enqueue", queued.append)
+    monkeypatch.setattr(nxm, "acquire_instance_lock", lambda: False)     # "already running": hand over and exit
+    assert app_mod.main(["--nxm", "nxm://stellarblade/mods/5/files/9?key=a&expires=1"]) == 0
+    assert queued == ["nxm://stellarblade/mods/5/files/9?key=a&expires=1"]
+
+
+def test_install_script_registers_nxm():
+    src = open(os.path.join(os.path.dirname(__file__), "..", "packaging", "install.sh"), encoding="utf-8").read()
+    assert 'Exec="$BIN" --nxm %u' in src and "x-scheme-handler/nxm;" in src

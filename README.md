@@ -30,6 +30,18 @@ built-in controls, any number of external pads, or the touch screen alone.
 - **`nxm://` links** - the "Mod Manager Download" button on Nexus (Desktop Mode) hands the file to the running
   app (this is the way to install with a Free account).
 
+### New in 0.5.2
+
+- **NXM handler** - the installer registers a `decknxmods.desktop` entry (`Exec=... --nxm %u`,
+  `MimeType=x-scheme-handler/nxm;`) and sets it as the default handler, so **Mod Manager Download** in your
+  browser (Desktop Mode) queues the file in DeckNxMods. *Settings > Register NXM handler* repeats this at any time and
+  shows whether it is registered; from a terminal: `DeckNxMods --register-nxm`, or `DeckNxMods --nxm "nxm://..."`
+  to queue a link by hand.
+- **Backup / Restore** - *Settings > Export Backup* writes `~/Downloads/DeckNxMods-backup-YYYY-MM-DD.zip` with the
+  settings, game profiles, mod profiles and the installed-mod registry; you choose whether your API key (and GitHub
+  token) is included. *Import Backup* restores a zip through the file browser and can keep your current API key. Mod
+  files and archives are not part of a backup, so restoring is meant for the same device.
+
 ### New in 0.5.1
 
 - **Mod Profiles** - *Manage > My Mods > Profiles* (or Options): save the current enabled / disabled mods and their load

@@ -8,7 +8,7 @@ import time
 
 import pygame
 
-from .. import APP_NAME, __version__, config, log, steam
+from .. import APP_NAME, __version__, backup, config, log, nxm_register, steam
 from ..downloads import Task
 from ..games import INSTALL_MODES, LOAD_ORDER_MODES, GameProfile, delete_user_game, save_user_game, slugify
 from ..nexus import fmt_date, gallery_urls, human_count, human_size, strip_markup, vtag
@@ -875,6 +875,16 @@ class SettingsScreen(Screen):
                      desc="Add a library that is not detected automatically."),
                 dict(kind="button", label="Add DeckNxMods to Steam", button="Add", fn=self.add_to_steam,
                      desc="Creates a Non-Steam Game shortcut with artwork (best done with Steam closed)."),
+                dict(kind="button", label="Register NXM handler", button="Register", fn=self.register_nxm,
+                     value=("registered" if self._nxm_ok() else "not registered"),
+                     color=gfx.OK if self._nxm_ok() else gfx.WARN,
+                     desc="Makes \"Mod Manager Download\" on Nexus Mods send the file to DeckNxMods "
+                          "(Desktop Mode browser)."),
+                dict(kind="button", label="Export Backup", button="Export", fn=self.export_backup,
+                     desc="Saves settings, game profiles, mod profiles and the mod registry to "
+                          "~/Downloads/DeckNxMods-backup-<date>.zip (mod files are not included)."),
+                dict(kind="button", label="Import Backup", button="Import", fn=self.import_backup,
+                     desc="Restores a backup zip. Your current API key can be kept."),
                 dict(kind="info", label="Version", value=f"{APP_NAME} {__version__}", button="About",
                      fn=self.about, desc="Data folder: " + config.DATA_DIR),
             ]),
@@ -1107,6 +1117,69 @@ class SettingsScreen(Screen):
         self.app.push(KeyboardDialog(self.app, "Extra Steam library path",
                                      ", ".join(self.app.settings.extra_library_paths), done,
                                      placeholder="/run/media/deck/SD/SteamLibrary"))
+
+    def _nxm_ok(self) -> bool:
+        if getattr(self, "_nxm_cache", None) is None:          # one xdg-mime query, not one per frame
+            self._nxm_cache = nxm_register.is_registered()
+        return self._nxm_cache
+
+    def register_nxm(self):
+        try:
+            path = nxm_register.register()
+            self._nxm_cache = None
+        except OSError as e:
+            message(self.app, "Could not register", str(e))
+            return
+        message(self.app, "NXM handler registered",
+                f"{path}\n\nClick \"Mod Manager Download\" on Nexus Mods in your browser; the mod is queued in "
+                "DeckNxMods. If the browser asks which app to use, choose DeckNxMods.")
+
+    def export_backup(self):
+        def go(with_secrets: bool):
+            def ok(path):
+                message(self.app, "Backup saved", path + ("\n\nIt contains your API key - keep it private."
+                                                         if with_secrets else ""))
+
+            run_async(self.app, lambda: backup.export_backup(include_secrets=with_secrets), ok,
+                      lambda e: self.app.toast(f"Backup failed: {e}", "error", 6))
+
+        self.app.push(MenuDialog(self.app, "Export Backup", [
+            ("Export without my API key (safe to share)", lambda: go(False)),
+            ("Export including my API key", lambda: go(True)),
+            ("Cancel", None)], message="Settings, game profiles, mod profiles and the installed-mod registry go "
+                                       "into one zip in ~/Downloads."))
+
+    def import_backup(self):
+        from .extra import FilePicker
+
+        def picked(path):
+            try:
+                info = backup.inspect(path)
+            except ValueError as e:
+                message(self.app, "Cannot import", str(e))
+                return
+
+            def go(keep_key: bool):
+                def ok(n):
+                    new = config.Settings.load()
+                    self.app.settings.__dict__.update(new.__dict__)
+                    self.app.set_api_key(self.app.settings.api_key)
+                    self.app.mods._cache.clear()
+                    self.app.reload_games()
+                    message(self.app, "Backup restored", f"{n} file(s) restored. Restart DeckNxMods to be safe.")
+
+                run_async(self.app, lambda: backup.import_backup(path, keep_current_secrets=keep_key), ok,
+                          lambda e: self.app.toast(f"Import failed: {e}", "error", 6))
+
+            self.app.push(MenuDialog(self.app, "Import Backup", [
+                ("Restore - keep my current API key", lambda: go(True)),
+                ("Restore everything from the backup", lambda: go(False)),
+                ("Cancel", None)],
+                message=f"Backup from {info.get('created', '?')} (v{info.get('version', '?')}). Current settings, "
+                        "profiles and the mod registry are replaced. Mod files themselves are not part of a backup, "
+                        "so this is meant for the same device.", width=720))
+
+        self.app.push(FilePicker(self.app, os.path.expanduser("~/Downloads"), picked, "Import Backup"))
 
     def add_to_steam(self):
         from .. import art, steam_shortcuts
