@@ -9,6 +9,7 @@ import pygame
 UP, DOWN, LEFT, RIGHT = "up", "down", "left", "right"
 A, B, X, Y = "a", "b", "x", "y"
 LB, RB, START, SELECT = "lb", "rb", "start", "select"
+PGUP, PGDN = "pgup", "pgdn"          # L2 / R2: scroll a page
 DIRS = (UP, DOWN, LEFT, RIGHT)
 
 REPEAT_DELAY = 0.38
@@ -57,6 +58,7 @@ class InputMapper:
         self.axis_state: dict[tuple, str | None] = {}
         self.last_device = "pad"
         self.text_mode = False                     # keyboard typing goes to text, not actions
+        self.stick: dict[tuple, float] = {}        # right stick vertical deflection per device
         self._rescan_in = 2.0
         if sdl_controller is not None:
             try:
@@ -145,7 +147,9 @@ class InputMapper:
                 act = self.ctrl_buttons.get(ev.button)
                 if act in DIRS and self.held.get(f"dpad:{ev.instance_id}") == act:
                     self._press_dir(f"dpad:{ev.instance_id}", None, out)
-            else:
+            elif ev.axis == getattr(pygame, "CONTROLLER_AXIS_RIGHTY", 3):
+                self.stick[("c", ev.instance_id)] = ev.value / 32767.0
+            elif ev.axis != getattr(pygame, "CONTROLLER_AXIS_RIGHTX", 2):
                 self._axis(("c", ev.instance_id, ev.axis), ev.value / 32767.0, out,
                            horizontal=ev.axis in (getattr(pygame, "CONTROLLER_AXIS_LEFTX", 0),),
                            vertical=ev.axis in (getattr(pygame, "CONTROLLER_AXIS_LEFTY", 1),),
@@ -166,6 +170,11 @@ class InputMapper:
             if ev.axis in (0, 1):
                 self._axis(("j", ev.instance_id, ev.axis), ev.value, out,
                            horizontal=ev.axis == 0, vertical=ev.axis == 1)
+            else:                                   # right stick: axes 2/3, or 3/4 on pads with 6 axes (LT on 2)
+                j = self.joysticks.get(ev.instance_id)
+                ry = 4 if j is not None and j.get_numaxes() >= 6 else 3
+                if ev.axis == ry:
+                    self.stick[("j", ev.instance_id)] = ev.value
         elif t == pygame.KEYDOWN:
             self.last_device = "keyboard"
             if self.text_mode and ev.key not in (pygame.K_UP, pygame.K_DOWN, pygame.K_LEFT,
@@ -189,7 +198,7 @@ class InputMapper:
             prev = self.axis_state.get(key)
             on = value > 0.6
             if on and not prev:
-                out.append(LB if axis == getattr(pygame, "CONTROLLER_AXIS_TRIGGERLEFT", 4) else RB)
+                out.append(PGUP if axis == getattr(pygame, "CONTROLLER_AXIS_TRIGGERLEFT", 4) else PGDN)
             self.axis_state[key] = "on" if on else None
             return
         if not (horizontal or vertical):
@@ -215,6 +224,14 @@ class InputMapper:
                 self.timer[src] += REPEAT_RATE
                 out.append(d)
         return out
+
+    def stick_y(self) -> float:
+        """Right-stick vertical deflection, -1..1 with a dead zone (positive = down)."""
+        best = 0.0
+        for v in self.stick.values():
+            if abs(v) > 0.2 and abs(v) > abs(best):
+                best = v
+        return best
 
     def reset(self) -> None:
         self.held.clear()

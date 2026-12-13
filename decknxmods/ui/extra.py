@@ -784,9 +784,9 @@ class FilePicker(Screen):
             self.sel = max(0, self.sel - 1)
         elif a == inp.DOWN:
             self.sel = min(max(0, n - 1), self.sel + 1)
-        elif a == inp.LB:
+        elif a in (inp.LB, inp.PGUP):
             self.sel = max(0, self.sel - 6)
-        elif a == inp.RB:
+        elif a in (inp.RB, inp.PGDN):
             self.sel = min(max(0, n - 1), self.sel + 6)
         elif a == inp.A:
             self.activate(self.sel)

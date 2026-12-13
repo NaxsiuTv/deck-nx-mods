@@ -339,6 +339,9 @@ class App:
                 break
             for action in self.inputs.update(dt):
                 self.stack[-1].handle_action(action)
+            sy = self.inputs.stick_y()
+            if sy and self.stack and not self.inputs.text_mode:
+                self.stack[-1].on_stick(sy * dt)
             if script:
                 script(self, frame)
             while not self._calls.empty():

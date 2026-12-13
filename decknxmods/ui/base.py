@@ -101,6 +101,10 @@ class Screen:
                 fn()
                 return
 
+    def on_stick(self, amount: float) -> None:
+        """Right stick: amount is deflection * seconds (positive = down); scrolls like a finger drag."""
+        self.on_drag(0, -amount * 1100)
+
     def on_wheel(self, dy: int) -> None:
         self.on_drag(0, dy * 70)
 
@@ -210,9 +214,9 @@ class MenuDialog(Screen):
             self.sel = (self.sel - 1) % len(self.items)
         elif a == inp.DOWN:
             self.sel = (self.sel + 1) % len(self.items)
-        elif a == inp.LB:
+        elif a in (inp.LB, inp.PGUP):
             self._scroll_by(-self.VISIBLE)
-        elif a == inp.RB:
+        elif a in (inp.RB, inp.PGDN):
             self._scroll_by(self.VISIBLE)
         elif a == inp.A:
             self._choose(self.sel)

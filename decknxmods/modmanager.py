@@ -683,6 +683,26 @@ class ModManager:
                 self.apply_order(game)
             return j
 
+    def make_winner(self, game: GameProfile, winner: str, others: list[str]) -> int:
+        """Move `winner` so it beats every mod in `others` (later wins for .pak order, earlier for Witcher 3).
+
+        Returns how many places it moved (0 = it already won)."""
+        with self.lock:
+            idx = {m.key: i for i, m in enumerate(self.list(game))}
+            rivals = [idx[k] for k in others if k in idx and k != winner]
+            if winner not in idx or not rivals:
+                return 0
+            if game.load_order == "witcher3":
+                target = min(rivals)
+                if idx[winner] < target:
+                    return 0
+            else:
+                target = max(rivals)
+                if idx[winner] > target:
+                    return 0
+            self.move(game, winner, target - idx[winner])
+            return abs(target - idx[winner])
+
     def apply_order(self, game: GameProfile) -> str:
         """Make the on-disk state reflect the registry order. Returns a short status string."""
         if game.load_order == "pak_prefix":

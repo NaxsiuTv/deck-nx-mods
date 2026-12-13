@@ -1090,3 +1090,59 @@ def test_cli_nxm_flag_queues_link(env, monkeypatch):
 def test_install_script_registers_nxm():
     src = open(os.path.join(os.path.dirname(__file__), "..", "packaging", "install.sh"), encoding="utf-8").read()
     assert 'Exec="$BIN" --nxm %u' in src and "x-scheme-handler/nxm;" in src
+
+
+# ------------------------------------------------------------------ v0.5.3
+def test_make_winner_reorders_for_pak_and_witcher(env):
+    _, config, games, mm = env
+    from decknxmods.modmanager import InstalledMod
+    g = _pak_game(games)
+    m = mm.ModManager(config.Settings.load())
+    m.apply_order = lambda game: ""
+    m._save(g, [InstalledMod(key=k, name=k) for k in "abcd"])
+    assert m.make_winner(g, "a", ["b", "c"]) == 2                  # .pak: later wins -> after c
+    assert [x.key for x in m.list(g)] == ["b", "c", "a", "d"]
+    assert m.make_winner(g, "a", ["b", "c"]) == 0                  # already wins
+    w3 = games.GameProfile.from_dict({"id": "w", "name": "W", "load_order": "witcher3", "mod_path": "mods"})
+    m._save(w3, [InstalledMod(key=k, name=k) for k in "abc"])
+    assert m.make_winner(w3, "c", ["a", "b"]) == 2                 # Witcher 3: higher in the list wins
+    assert [x.key for x in m.list(w3)] == ["c", "a", "b"]
+
+
+def test_triggers_page_and_right_stick_scrolls():
+    pygame = pytest.importorskip("pygame")
+    from decknxmods.ui import input as inp
+    im = inp.InputMapper()
+    ev = pygame.event.Event(pygame.CONTROLLERAXISMOTION, instance_id=1, axis=pygame.CONTROLLER_AXIS_TRIGGERRIGHT,
+                            value=32000)
+    assert im.handle(ev) == [inp.PGDN]
+    ev = pygame.event.Event(pygame.CONTROLLERAXISMOTION, instance_id=1, axis=pygame.CONTROLLER_AXIS_TRIGGERLEFT,
+                            value=32000)
+    assert im.handle(ev) == [inp.PGUP]
+    ev = pygame.event.Event(pygame.CONTROLLERAXISMOTION, instance_id=1, axis=pygame.CONTROLLER_AXIS_RIGHTY,
+                            value=30000)
+    assert im.handle(ev) == [] and im.stick_y() > 0.9
+    ev.value = 2000
+    im.handle(ev)
+    assert im.stick_y() == 0.0                                      # dead zone
+
+
+def test_list_screen_pages_and_choose_winner_menu(env):
+    pytest.importorskip("pygame")
+    from types import SimpleNamespace
+    from decknxmods.ui import gamescreen, input as inp
+    pushed = []
+    mods = [SimpleNamespace(key=k, name=k.upper(), enabled=True) for k in "ab"]
+    fake = SimpleNamespace(
+        focus_tabs=False, list_sel=0, grid=SimpleNamespace(view_h=480), tab_id="mine",
+        is_list_tab=lambda: True, _list_rows=lambda: list(range(300)),
+        game=SimpleNamespace(), app=SimpleNamespace(push=pushed.append, mods=SimpleNamespace(
+            list=lambda g: mods, orderable=lambda g: True)))
+    gamescreen.GameScreen.page(fake, 1)
+    assert fake.list_sel == 4
+    gamescreen.GameScreen.page(fake, -1)
+    assert fake.list_sel == 0
+    issue = SimpleNamespace(data={"mods": ["A", "B"]})
+    gamescreen.GameScreen.choose_winner(fake, issue)
+    labels = [i[0] for i in pushed[0].items]
+    assert labels[:2] == ["Keep: A", "Keep: B"] and "Show them in Load Order" in labels

@@ -427,7 +427,9 @@ class GameScreen(Screen):
         if self.grab:
             self.order_action(a)
             return
-        if a == inp.LB:
+        if a in (inp.PGUP, inp.PGDN):
+            self.page(-1 if a == inp.PGUP else 1)
+        elif a == inp.LB:
             self.switch_tab(-1)
         elif a == inp.RB:
             self.switch_tab(1)
@@ -451,6 +453,25 @@ class GameScreen(Screen):
             self.list_action(a)
         else:
             self.grid_action(a)
+
+    def page(self, d: int) -> None:
+        """L2 / R2: move a whole page through long lists, the mod grid or the collection carousel."""
+        if self.focus_tabs:
+            return
+        if self.is_list_tab():
+            n = len(self._list_rows())
+            step = max(3, int(self.grid.view_h // (ROW_H + 10)) - 1)
+            self.list_sel = max(0, min(max(0, n - 1), self.list_sel + d * step))
+        elif self.bfocus == "cols":
+            self.col_sel = max(0, min(max(0, len(self.cols) - 1), self.col_sel + d * 3))
+            self._col_visible()
+            if self.col_sel >= len(self.cols) - 3 and not self.cols_loading and len(self.cols) < self.cols_total:
+                self.load_collections(more=True)
+        elif self.bfocus == "mods" and self.items:
+            self.grid.sel = max(0, min(len(self.items) - 1, self.grid.sel + d * 2 * self.COLS))
+            self.grid.ensure_visible()
+            if d > 0 and not self.loading and self.grid.sel >= len(self.items) - self.COLS and len(self.items) < self.total:
+                self.load(more=True)
 
     # ---- Browse page (search bar, collection carousel, mod grid)
     def _focus_page_top(self) -> None:
@@ -987,11 +1008,47 @@ class GameScreen(Screen):
                 self._run_fix(lambda: [health.apply_fix(self.app.mods, self.game, issue)])
             elif issue.data.get("url"):
                 self.app.open_url(issue.data["url"])
-            elif issue.id.startswith("conflict:") and self.app.mods.orderable(self.game):
-                self.conflicts_only = True
-                self.set_tab("order")
+            elif issue.id.startswith("conflict:"):
+                self.choose_winner(issue)
             else:
                 message(self.app, issue.title, issue.detail or "No automatic fix is available.")
+
+    def choose_winner(self, issue) -> None:
+        """Ask which of the conflicting mods should win, then reorder (or disable the others)."""
+        names = set(issue.data.get("mods", []))
+        mods = [m for m in self.app.mods.list(self.game) if m.enabled and m.name in names]
+        if len(mods) < 2:
+            message(self.app, "Conflict", "These mods no longer conflict. Rescan with Y.")
+            return
+        orderable = self.app.mods.orderable(self.game)
+
+        def pick(m):
+            others = [o.key for o in mods if o.key != m.key]
+            if orderable:
+                def ok(n):
+                    self.app.toast(f"{m.name} now wins" + (f" (moved {n})" if n else " (already did)"), "ok", 4)
+                    self.load()
+
+                run_async(self.app, lambda: self.app.mods.make_winner(self.game, m.key, others), ok,
+                          lambda e: self.app.toast(str(e), "error"))
+            else:
+                def work():
+                    for k in others:
+                        self.app.mods.set_enabled(self.game, k, False)
+                    return len(others)
+
+                run_async(self.app, work, lambda n: (self.app.toast(f"Kept {m.name}, disabled {n} other mod(s)", "ok", 4),
+                                                     self.load()), lambda e: self.app.toast(str(e), "error"))
+
+        items = [(f"Keep: {m.name}", (lambda m=m: pick(m))) for m in mods]
+        if orderable:
+            items.append(("Show them in Load Order", lambda: (setattr(self, "conflicts_only", True),
+                                                              self.set_tab("order"))))
+        items.append(("Cancel", None))
+        how = ("The winner is moved in Load Order so it loads after the others." if orderable else
+               "This game has no load order, so the other mods are disabled.")
+        self.app.push(MenuDialog(self.app, "Choose Winner", items, width=760,
+                                 message=f"{len(mods)} mods ship the same files. Which one should win? " + how))
 
     def _run_fix(self, fn) -> None:
         if self.busy:
@@ -1497,10 +1554,13 @@ class GameScreen(Screen):
         n = len(rows)
         self.list_sel = max(0, min(self.list_sel, n - 1))
         top = self.list_sel * (ROW_H + 10)
-        if top < self.list_scroll:
-            self.list_scroll = top
-        if top + ROW_H > self.list_scroll + area.h:
-            self.list_scroll = top + ROW_H - area.h
+        self.grid.view_h = area.h
+        if getattr(self, "_sel_seen", None) != (tab, self.list_sel):     # only follow the selection when it moved,
+            self._sel_seen = (tab, self.list_sel)                        # so touch / stick scrolling is not undone
+            if top < self.list_scroll:
+                self.list_scroll = top
+            if top + ROW_H > self.list_scroll + area.h:
+                self.list_scroll = top + ROW_H - area.h
         self.list_scroll = max(0.0, min(self.list_scroll, max(0, n * (ROW_H + 10) - area.h)))
         clip = gfx.get_clip(surf)
         gfx.set_clip(surf, area.inflate(12, 12))
@@ -1687,10 +1747,10 @@ class GameScreen(Screen):
         gfx.text(surf, issue.title, (r.x + 58, r.y + 10), 19, bold=True, max_w=r.w - 260)
         first = issue.detail.split("\n")[0] if issue.detail else ""
         gfx.text(surf, first, (r.x + 58, r.y + 40), 15, gfx.DIM, max_w=r.w - 260)
-        conflict = issue.id.startswith("conflict:") and self.app.mods.orderable(self.game)
+        conflict = issue.id.startswith("conflict:")
         if issue.fix or issue.data.get("url") or conflict:
             b = pygame.Rect(r.right - 16 - 150, r.centery - 24, 150, gfx.BTN_H)
-            gfx.button(surf, b, "Fix" if issue.fix else "Load Order" if conflict else "Open page", self.t,
+            gfx.button(surf, b, "Fix" if issue.fix else "Choose Winner" if conflict else "Open page", self.t,
                        primary=bool(issue.fix), size=17)
             self.add_hit(b, lambda k=i: (setattr(self, "list_sel", k), self._health_action(inp.A)))
 

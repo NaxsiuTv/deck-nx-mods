@@ -30,6 +30,13 @@ built-in controls, any number of external pads, or the touch screen alone.
 - **`nxm://` links** - the "Mod Manager Download" button on Nexus (Desktop Mode) hands the file to the running
   app (this is the way to install with a Free account).
 
+### New in 0.5.3
+
+- **Choose Winner** - *Manage > Health*: press A on a conflict card, pick the mod that should win. In games with a load
+  order it is moved after (or, for Witcher 3, before) the other conflicting mods; games without one disable the rest.
+- **Fast scrolling** - L2 / R2 scroll a page in My Mods, Load Order, Downloads, menus, the file browser and the Browse
+  grid / carousel; the right stick scrolls smoothly (also by touch-like drag). LB / RB still switch tabs.
+
 ### New in 0.5.2
 
 - **NXM handler** - the installer registers a `decknxmods.desktop` entry (`Exec=... --nxm %u`,
