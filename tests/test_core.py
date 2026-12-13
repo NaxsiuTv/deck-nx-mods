@@ -1936,3 +1936,213 @@ def test_mod_page_pill_opens_nexus_tabs(env, monkeypatch):
     assert opened == [base + "files"]
     assert pushed[-1].title == "Mod page on Nexus Mods"
     assert ("Y", "Old files") in scr.hints()
+
+
+# ------------------------------------------------------------------ v0.5.11 Fix all
+MODS_REL = "SB/Content/Paks/~mods"
+
+
+def _mk_mod(man, sb, game_dir, key, folder, fname, content, enabled=True, staged=True, installed_at=0.0):
+    from decknxmods.modmanager import InstalledMod
+    rel = f"{MODS_REL}/{folder}/{fname}"
+    bases = [game_dir] if enabled else []
+    if staged:
+        bases.append(__import__("pathlib").Path(man.staging_dir(sb, key)))
+    for b in bases:
+        p = b / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content)
+    return InstalledMod(key=key, name=key, files=[rel], enabled=enabled, installed_at=installed_at)
+
+
+def _tree(game_dir):
+    return {str(p.relative_to(game_dir)).replace(os.sep, "/"): p.read_text()
+            for p in (game_dir / MODS_REL).rglob("*") if p.is_file()} if (game_dir / MODS_REL).exists() else {}
+
+
+def test_reorder_swaps_same_named_mods_without_losing_a_file(env):
+    tmp, config, games, mm = env
+    sb, gd = _sb_game(env, tmp)
+    man = mm.ModManager(config.Settings())
+    a = _mk_mod(man, sb, gd, "a", "001_Same", "x_P.pak", "AAA")
+    b = _mk_mod(man, sb, gd, "b", "002_Same", "x_P.pak", "BBB")
+    man._save(sb, [a, b])
+    man.move(sb, "b", -1)                                           # swap: both folders share one base name
+    assert [m.key for m in man.list(sb)] == ["b", "a"]
+    t = _tree(gd)
+    assert t == {f"{MODS_REL}/001_Same/x_P.pak": "BBB", f"{MODS_REL}/002_Same/x_P.pak": "AAA"}
+    assert man.get(sb, "b").files == [f"{MODS_REL}/001_Same/x_P.pak"]
+    assert not os.path.exists(man._journal_path(sb))
+
+
+def test_reorder_failure_rolls_everything_back(env, monkeypatch):
+    tmp, config, games, mm = env
+    sb, gd = _sb_game(env, tmp)
+    man = mm.ModManager(config.Settings())
+    mods = [_mk_mod(man, sb, gd, k, f"{i:03d}_{k}", f"{k}_P.pak", k.upper()) for i, k in enumerate("abc", 1)]
+    man._save(sb, mods)
+    before = _tree(gd)
+    real, calls = os.replace, []
+
+    def flaky(src, dst):
+        calls.append(1)
+        if len(calls) == 5:                                           # fails in the middle of the renames
+            raise PermissionError("read-only file system")
+        return real(src, dst)
+
+    monkeypatch.setattr(mm.os, "replace", flaky)
+    with pytest.raises(PermissionError):
+        man.move(sb, "c", -2)
+    monkeypatch.setattr(mm.os, "replace", real)
+    assert [m.key for m in man.list(sb)] == ["a", "b", "c"]          # registry rolled back
+    assert _tree(gd) == before                                        # every file back where it was
+    assert not os.path.exists(man._journal_path(sb))
+    assert not [p for p in gd.rglob("*") if ".reorder" in p.name]     # no temporary leftovers
+
+
+def test_interrupted_reorder_is_healed_on_next_start(env, monkeypatch):
+    tmp, config, games, mm = env
+    sb, gd = _sb_game(env, tmp)
+    man = mm.ModManager(config.Settings())
+    a = _mk_mod(man, sb, gd, "a", "001_Same", "x_P.pak", "AAA")
+    b = _mk_mod(man, sb, gd, "b", "002_Same", "x_P.pak", "BBB")
+    man._save(sb, [b, a])                                              # new order stored, files not renamed yet
+
+    class Crash(BaseException):                                        # power loss / kill -9: nothing is rolled back
+        pass
+
+    real, n = mm.ModManager._mv, []
+
+    def dying(base, s, d):
+        n.append(1)
+        if len(n) == 4:
+            raise Crash()
+        return real(base, s, d)
+
+    monkeypatch.setattr(mm.ModManager, "_mv", staticmethod(dying))
+    with pytest.raises(Crash):
+        man._apply_pak_order(sb)
+    monkeypatch.setattr(mm.ModManager, "_mv", staticmethod(real))
+    assert os.path.exists(man._journal_path(sb))
+    fresh = mm.ModManager(config.Settings())                           # "next start"
+    notes = fresh.heal(sb)
+    assert any("interrupted" in x for x in notes)
+    assert _tree(gd) == {f"{MODS_REL}/001_Same/x_P.pak": "BBB", f"{MODS_REL}/002_Same/x_P.pak": "AAA"}
+    assert fresh.get(sb, "b").files == [f"{MODS_REL}/001_Same/x_P.pak"]
+    assert not os.path.exists(fresh._journal_path(sb)) and fresh.heal(sb) == []
+
+
+def test_heal_relinks_registry_paths_after_a_partial_rename(env):
+    tmp, config, games, mm = env
+    sb, gd = _sb_game(env, tmp)
+    man = mm.ModManager(config.Settings())
+    a = _mk_mod(man, sb, gd, "a", "001_Alpha", "Alpha_P.pak", "A")
+    man._save(sb, [a])
+    os.rename(gd / MODS_REL / "001_Alpha", gd / MODS_REL / "004_Alpha")        # disk moved on, registry did not
+    os.rename(man.staging_dir(sb, "a") + "/" + MODS_REL + "/001_Alpha",
+              man.staging_dir(sb, "a") + "/" + MODS_REL + "/004_Alpha")
+    assert any("re-linked" in x for x in man.heal(sb))
+    assert man.get(sb, "a").files == [f"{MODS_REL}/004_Alpha/Alpha_P.pak"]
+    assert man.heal(sb) == []
+
+
+def _fix_all_harness(monkeypatch, man, game, issues):
+    from types import SimpleNamespace
+    from decknxmods.ui import gamescreen as gs
+    shown, toasts = [], []
+    monkeypatch.setattr(gs, "run_async", lambda app, fn, ok, err=None: ok(fn()) if err is None else _run(fn, ok, err))
+    monkeypatch.setattr(gs, "message", lambda app, title, text: shown.append(text))
+
+    def _run(fn, ok, err):
+        try:
+            res = fn()
+        except Exception as e:  # noqa: BLE001
+            return err(e)
+        return ok(res)
+
+    scr = SimpleNamespace(busy=False, items=issues, requires={}, game=game, load=lambda: None,
+                          app=SimpleNamespace(mods=man, toast=lambda *a, **k: toasts.append(a[0])))
+    return gs, scr, shown, toasts
+
+
+def test_fix_all_resolves_overlapping_conflicts_with_hand_dropped_mods(env, monkeypatch):
+    tmp, config, games, mm = env
+    from decknxmods import health, rules
+    sb, gd = _sb_game(env, tmp)
+    man = mm.ModManager(config.Settings())
+    a = _mk_mod(man, sb, gd, "a", "001_Alpha", "shared_P.pak", "A", installed_at=1)
+    b = _mk_mod(man, sb, gd, "b", "002_Beta", "shared_P.pak", "B", installed_at=2)
+    c = _mk_mod(man, sb, gd, "c", "003_Gamma", "shared_P.pak", "C", installed_at=3)
+    hand = _mk_mod(man, sb, gd, "ext-hand", "004_Hand", "shared_P.pak", "H", staged=False, installed_at=4)
+    hand.external = True                                                # dropped in by hand: no staging copy
+    man._save(sb, [a, b, c, hand])
+    issues = [health.Issue("conflict:a|b", "warn", "x", data={"keys": ["a", "b"]}),
+              health.Issue("conflict:b|c", "warn", "y", data={"keys": ["b", "c"]})]
+    gs, scr, shown, toasts = _fix_all_harness(monkeypatch, man, sb, issues)
+    gs.GameScreen.fix_all_health(scr)
+    assert scr.busy is False and shown and "Applied" in shown[-1] and not toasts
+    assert all(st == "resolved" for st in rules.pair_state(man, sb).values())
+    files = _tree(gd)
+    assert sorted(files.values()) == ["A", "B", "C", "H"]               # nothing lost, nothing duplicated
+    assert len(files) == 4 and not [k for k in files if ".reorder" in k]
+
+
+def test_fix_all_failure_is_undone_and_reported_not_raised(env, monkeypatch):
+    tmp, config, games, mm = env
+    from decknxmods import health, rules
+    sb, gd = _sb_game(env, tmp)
+    man = mm.ModManager(config.Settings())
+    a = _mk_mod(man, sb, gd, "a", "001_Alpha", "shared_P.pak", "A", installed_at=2)    # newer one loses nothing...
+    b = _mk_mod(man, sb, gd, "b", "002_Beta", "shared_P.pak", "B", installed_at=1)     # ...but must load after: swap
+    man._save(sb, [a, b])
+    before_files, before_reg = _tree(gd), man.snapshot(sb)
+    real = os.replace
+    calls = []
+
+    def boom(src, dst):
+        if "~mods" in str(dst):                                        # only the mod files fail, not the registry
+            calls.append(1)
+            if len(calls) >= 2:
+                raise OSError(13, "Permission denied")
+        return real(src, dst)
+
+    monkeypatch.setattr(mm.os, "replace", boom)
+    issues = [health.Issue("conflict:a|b", "warn", "x", data={"keys": ["a", "b"]})]
+    gs, scr, shown, toasts = _fix_all_harness(monkeypatch, man, sb, issues)
+    gs.GameScreen.fix_all_health(scr)                                   # must not raise
+    monkeypatch.setattr(mm.os, "replace", real)
+    assert scr.busy is False and shown and "undone" in shown[-1]
+    assert _tree(gd) == before_files and not [p for p in gd.rglob("*") if ".reorder" in p.name]
+    assert [m.key for m in man.list(sb)] == ["a", "b"] and not rules.rules_of(man, sb)
+    assert man.snapshot(sb) is not None and not os.path.exists(man._journal_path(sb))
+
+
+def test_fix_all_keeps_going_when_one_fix_fails_and_info_only_games_do_not_crash(env, monkeypatch, tmp_path):
+    tmp, config, games, mm = env
+    from decknxmods import health
+    sb, gd = _sb_game(env, tmp)
+    man = mm.ModManager(config.Settings())
+    good = tmp_path / "newmods"
+    out = health.fix_all(man, sb, [
+        health.Issue("a", "warn", "t", fix="flatten", data={"path": str(tmp_path / "does-not-exist")}),
+        health.Issue("b", "warn", "t", fix="make_mods_dir", data={"path": str(good)})])
+    assert good.is_dir() and len(out) == 2 and "Mods folder created" in out[1]      # first failed, second still ran
+    # an auto-discovered game with no known load order: conflicts are manual, Fix all only explains
+    g = games.GameProfile.from_dict({"id": "zz", "name": "ZZ", "nexus_domain": "zz", "mod_path": "mods",
+                                     "layout_guess": True, "game_path": str(tmp_path)})
+    gs, scr, shown, toasts = _fix_all_harness(monkeypatch, man, g,
+                                              [health.Issue("conflict:a|b", "warn", "c", data={"keys": ["a", "b"]})])
+    gs.GameScreen.fix_all_health(scr)
+    assert shown and not toasts
+
+
+def test_ui_loop_guard_survives_a_failing_frame(env):
+    from types import SimpleNamespace
+    from decknxmods.app import App
+    app = SimpleNamespace(errors=0, toast=lambda *a, **k: toasts.append(a[0]))
+    toasts = []
+    ok = App._guard(app, lambda: None, "draw")
+    bad1 = App._guard(app, lambda: 1 / 0, "draw")
+    bad2 = App._guard(app, lambda: {}["k"], "update")
+    assert ok is True and bad1 is False and bad2 is False and app.errors == 2
+    assert len(toasts) == 1                                              # rate-limited, never a toast per frame

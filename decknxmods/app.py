@@ -165,6 +165,8 @@ class App:
         def work():
             found = {}
             for g in self.games:
+                for note in self.mods.heal(g):                  # undo what an interrupted re-sort left behind
+                    log.warning("Self-heal %s: %s", g.id, note)
                 new = self.mods.scan_unmanaged(g)
                 if new:
                     found[g.name] = len(new)
@@ -481,14 +483,14 @@ class App:
                     swallow = typed and ev.key in (pg.K_RETURN, pg.K_KP_ENTER, pg.K_ESCAPE)
                     for action in ([] if swallow else self.inputs.handle(ev)):
                         pg.mouse.set_visible(False)
-                        self.stack[-1].handle_action(action)
+                        self._guard(lambda a=action: self.stack[-1].handle_action(a), "input")
                     if not self.running or not self.stack:
                         break
                 top = self.stack[-1] if self.stack else top
             if not self.running or not self.stack:
                 break
             for action in self.inputs.update(dt):
-                self.stack[-1].handle_action(action)
+                self._guard(lambda a=action: self.stack[-1].handle_action(a), "input")
             sy = self.inputs.stick_y()
             if sy and self.stack and not self.inputs.text_mode:
                 self.stack[-1].on_stick(sy * dt)
@@ -509,13 +511,34 @@ class App:
                 self.downloads.prune_finished()
                 for url in nxm.drain():
                     self.handle_nxm(url)
-            for s in self.stack:
-                s.update(dt)
-            self.stack[-1].fling_update(dt)
-            self.draw(now)
+            self._guard(lambda: [s.update(dt) for s in list(self.stack)], "update")
+            self._guard(lambda: self.stack[-1].fling_update(dt), "update")
+            if self._guard(lambda: self.draw(now), "draw"):
+                self._draw_fails = 0
+            else:
+                self._draw_fails = getattr(self, "_draw_fails", 0) + 1
+                if self._draw_fails >= 3 and len(self.stack) > 1:        # a screen that cannot draw is closed
+                    bad = self.stack.pop()
+                    self._draw_fails = 0
+                    self.toast(f"Closed a screen that failed to draw ({type(bad).__name__}) - see the log", "error", 6)
             frame += 1
             if max_frames is not None and frame >= max_frames:
                 break
+
+    def _guard(self, fn, what: str) -> bool:
+        """Run one piece of the frame; an exception is logged and shown as a toast instead of ending the app."""
+        try:
+            fn()
+            return True
+        except Exception as e:  # noqa: BLE001
+            self.errors += 1
+            traceback.print_exc()
+            log.exception("%s failed", what)
+            now = time.time()
+            if now - getattr(self, "_err_toast", 0.0) > 3.0:             # never a toast per frame
+                self._err_toast = now
+                self.toast(f"Something went wrong ({type(e).__name__}: {e}) - see the log", "error", 5)
+            return False
 
     def draw(self, now: float) -> None:
         from .ui import gfx

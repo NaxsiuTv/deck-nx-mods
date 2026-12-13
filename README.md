@@ -30,6 +30,13 @@ built-in controls, any number of external pads, or the touch screen alone.
 - **`nxm://` links** - the "Mod Manager Download" button on Nexus (Desktop Mode) hands the file to the running
   app (this is the way to install with a Free account).
 
+### New in 0.5.11
+
+- **Fix all is safe** - re-sorting the load order renames mod files in two phases (no file can overwrite another), is
+  journaled, and is rolled back completely if anything fails; a failure is shown as a message instead of crashing.
+  An interrupted re-sort is finished or repaired automatically at startup and when you open Manage.
+- **No more crashes from a broken screen** - errors while drawing or handling input are logged and shown as a toast.
+
 ### New in 0.5.10
 
 - **Mod page** - the `Posts · Bugs · Logs · Stats` pill is reached with LB / RB (or the D-pad) and opened with A or a tap;

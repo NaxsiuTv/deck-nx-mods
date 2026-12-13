@@ -175,8 +175,9 @@ def apply_rules(manager: ModManager, game: GameProfile) -> tuple[int, list[list[
         if new == keys:
             return 0, cycles
         by = {m.key: m for m in mods}
-        manager._save(game, [by[k] for k in new])
-        manager.apply_order(game)
+        with manager.transaction(game):                   # a failure rolls the registry and the files back
+            manager._save(game, [by[k] for k in new])
+            manager.apply_order(game)
         return sum(1 for a, b in zip(keys, new) if a != b), cycles
 
 

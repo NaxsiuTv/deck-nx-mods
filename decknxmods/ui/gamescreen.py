@@ -132,6 +132,9 @@ class GameScreen(Screen):
         tab = self.tab_id
         self.error = ""
         self.grab = False
+        if tab in MANAGE:                  # finish / repair a half-applied re-sort before showing anything
+            for note in self.app.mods.heal(self.game):
+                self.app.toast(f"Repaired {self.game.name}: {note}", "ok", 5)
         self.req += 1                      # any answer still on its way for another tab is stale now
         self._refresh_unresolved()
         if not more:
@@ -1199,11 +1202,19 @@ class GameScreen(Screen):
         requires = dict(self.requires)
 
         def work():
-            lines = [r for r in health.fix_all(self.app.mods, self.game, fixable) if r]
+            mods = self.app.mods
+            lines = [r for r in health.fix_all(mods, self.game, fixable) if r]
             if orderable:
-                sugs = rules.unresolved_suggestions(self.app.mods, self.game, requires)
-                if sugs:
-                    res = rules.apply_suggestions(self.app.mods, self.game, sugs)
+                try:
+                    with mods.transaction(self.game):       # all-or-nothing: rules + re-sort + files on disk
+                        sugs = rules.unresolved_suggestions(mods, self.game, requires)
+                        res = rules.apply_suggestions(mods, self.game, sugs) if sugs else None
+                except Exception as e:  # noqa: BLE001 - the transaction already rolled everything back
+                    log.exception("Fix all: load order step failed")
+                    lines.append(f"The conflict fix could not be applied and was undone - nothing changed in your "
+                                 f"mods ({type(e).__name__}: {e})")
+                    return lines
+                if res:
                     lines.append(f"Applied {res['applied']} Load After rule(s), re-sorted the Load Order "
                                  f"({res['moved']} mod(s) moved)")
                     if res["skipped"]:
@@ -1216,12 +1227,17 @@ class GameScreen(Screen):
 
         def ok(lines):
             self.busy = False
-            self.load()
+            try:
+                self.load()
+            except Exception as e:  # noqa: BLE001 - a broken refresh must not take the app down
+                log.exception("Fix all: refresh failed")
+                lines = list(lines) + [f"Could not refresh the list ({e}) - press Y to rescan"]
             message(self.app, "Fix all", "\n".join("- " + l for l in lines) or "Nothing changed.")
 
         def fail(e):
             self.busy = False
-            self.app.toast(str(e), "error")
+            log.error("Fix all failed: %s", e)
+            self.app.toast(f"Fix all failed and was undone: {e}", "error", 6)
 
         run_async(self.app, work, ok, fail)
 

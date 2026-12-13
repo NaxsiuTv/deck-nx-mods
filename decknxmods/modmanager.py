@@ -8,6 +8,7 @@ were put there by hand are adopted as *external* mods and are managed the same w
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
@@ -717,8 +718,9 @@ class ModManager:
             j = max(0, min(len(mods) - 1, i + delta))
             if i != j:
                 mods.insert(j, mods.pop(i))
-                self._save(game, mods)
-                self.apply_order(game)
+                with self.transaction(game):
+                    self._save(game, mods)
+                    self.apply_order(game)
             return j
 
     def make_winner(self, game: GameProfile, winner: str, others: list[str]) -> int:
@@ -749,6 +751,49 @@ class ModManager:
             return self._apply_w3_priorities(game)
         return ""
 
+    # ---- transactions (a failed re-sort must never leave registry and disk disagreeing)
+    def snapshot(self, game: GameProfile):
+        try:
+            with open(self._registry_path(game), "rb") as fh:
+                return fh.read()
+        except OSError:
+            return None
+
+    def restore(self, game: GameProfile, snap) -> None:
+        """Put the registry back as it was and make the disk follow it again (best effort, never raises)."""
+        path = self._registry_path(game)
+        with self.lock:
+            try:
+                if snap is None:
+                    if os.path.exists(path):
+                        os.unlink(path)
+                else:
+                    tmp = path + ".restore"
+                    with open(tmp, "wb") as fh:
+                        fh.write(snap)
+                    os.replace(tmp, path)
+            except OSError as e:
+                log.error("Could not restore the registry of %s: %s", game.id, e)
+            self._cache.pop(path, None)
+            try:
+                self.apply_order(game)
+            except Exception as e:  # noqa: BLE001
+                log.error("Could not re-apply the old order of %s: %s", game.id, e)
+
+    @contextlib.contextmanager
+    def transaction(self, game: GameProfile):
+        """`with manager.transaction(game):` - if the body raises, the registry (and the order on disk) is rolled back."""
+        snap = self.snapshot(game)
+        try:
+            yield
+        except BaseException:
+            self.restore(game, snap)
+            raise
+
+    # ---- pak order: two-phase renames with a journal, rollback on failure and recovery after a crash
+    def _journal_path(self, game: GameProfile) -> str:
+        return os.path.join(config.DATA_DIR, "journals", f"{game.id}.reorder.json")
+
     def _apply_pak_order(self, game: GameProfile) -> str:
         root = game.game_dir(self.settings.extra_library_paths)
         if not root:
@@ -756,7 +801,9 @@ class ModManager:
         mp = game.mod_path.strip("/")
         n = len(mp.split("/"))
         with self.lock:
+            self.recover_order(game)
             mods = self.list(game)
+            ops, updates = [], {}                           # ops: [base, old, new, tmp]
             idx = 0
             for m in mods:
                 if not m.files or not all(f.startswith(mp + "/") and len(f.split("/")) > n for f in m.files):
@@ -773,21 +820,140 @@ class ModManager:
                     new_files.append("/".join(parts))
                 if not changed:
                     continue
+                updates[m.key] = new_files
                 for old, new in zip(m.files, new_files):
                     if old == new:
                         continue
                     for base in (stage, root if m.enabled else None):
-                        if not base:
-                            continue
-                        so, sn = os.path.join(base, *old.split("/")), os.path.join(base, *new.split("/"))
-                        if os.path.exists(so):
-                            os.makedirs(os.path.dirname(sn), exist_ok=True)
-                            os.replace(so, sn)
-                            _prune_empty_dirs(os.path.dirname(so), stop_at={
-                                os.path.realpath(os.path.join(base, *mp.split("/"))), os.path.realpath(base)})
-                m.files = new_files
-            self._save(game, mods)
+                        if base and os.path.exists(os.path.join(base, *old.split("/"))):
+                            tp = old.split("/")
+                            tp[n] = f".reorder{len(ops)}-{tp[n]}"
+                            ops.append([base, old, new, "/".join(tp)])
+            if not updates:
+                return "order applied"
+            jp = self._journal_path(game)
+            config.atomic_write_json(jp, {"ops": ops, "files": updates, "mp": mp})
+            done = []
+            try:
+                for base, old, new, tmp in ops:             # phase 1: everything to unique temporary names
+                    self._mv(base, old, tmp)
+                    done.append((base, old, tmp))
+                for base, old, new, tmp in ops:             # phase 2: temporary -> final names (no collisions)
+                    self._mv(base, tmp, new)
+                    done.append((base, tmp, new))
+            except Exception:
+                for base, src, dst in reversed(done):       # undo what was done, newest first
+                    try:
+                        self._mv(base, dst, src)
+                    except OSError as e:
+                        log.error("Rollback of %s -> %s failed: %s", src, dst, e)
+                self._finish_order(game, ops, mp, n, {})
+                raise
+            self._finish_order(game, ops, mp, n, updates)
         return "order applied"
+
+    @staticmethod
+    def _mv(base: str, src_rel: str, dst_rel: str) -> None:
+        src, dst = os.path.join(base, *src_rel.split("/")), os.path.join(base, *dst_rel.split("/"))
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        os.replace(src, dst)
+
+    def _finish_order(self, game: GameProfile, ops: list, mp: str, n: int, updates: dict) -> None:
+        """Prune the folders the renames emptied, store the new file names (if any) and drop the journal."""
+        root = game.game_dir(self.settings.extra_library_paths) or ""
+        for base, old, _new, tmp in ops:
+            for rel in (old, tmp):
+                d = os.path.dirname(os.path.join(base, *rel.split("/")))
+                _prune_empty_dirs(d, stop_at={os.path.realpath(os.path.join(base, *mp.split("/"))),
+                                              os.path.realpath(base)})
+        if updates:
+            mods = self.list(game)
+            for m in mods:
+                if m.key in updates:
+                    m.files = updates[m.key]
+            self._save(game, mods)
+        try:
+            os.unlink(self._journal_path(game))
+        except OSError:
+            pass
+
+    def recover_order(self, game: GameProfile) -> bool:
+        """Finish (or clean up after) a re-sort that was interrupted by a crash / power loss. True if it did work."""
+        jp = self._journal_path(game)
+        if not os.path.isfile(jp):
+            return False
+        j = config.read_json(jp, None)
+        with self.lock:
+            if isinstance(j, dict):
+                ops = j.get("ops") or []
+                for phase in (1, 2):                        # same two phases as the original run: never overwrite
+                    for base, old, new, tmp in ops:
+                        try:
+                            tmp_p = os.path.join(base, *tmp.split("/"))
+                            if phase == 1:
+                                if not os.path.exists(tmp_p) and os.path.exists(os.path.join(base, *old.split("/"))):
+                                    self._mv(base, old, tmp)
+                            elif os.path.exists(tmp_p):
+                                self._mv(base, tmp, new)
+                        except OSError as e:
+                            log.error("Order recovery step failed (%s): %s", new, e)
+                mp = j.get("mp", "")
+                self._finish_order(game, ops, mp, len(mp.split("/")), j.get("files") or {})
+            else:
+                os.unlink(jp)
+        log.warning("Recovered an interrupted load order change for %s", game.id)
+        return True
+
+    def heal(self, game: GameProfile) -> list[str]:
+        """Repair what a half-applied re-sort left behind: finish the journal, then re-point registry paths whose
+        numeric prefix on disk differs. Returns a note per repair (empty = nothing to do)."""
+        notes = []
+        try:
+            if self.recover_order(game):
+                notes.append("finished an interrupted load order change")
+            if game.load_order != "pak_prefix":
+                return notes
+            root = game.game_dir(self.settings.extra_library_paths)
+            if not root:
+                return notes
+            mp = game.mod_path.strip("/")
+            n = len(mp.split("/"))
+            with self.lock:
+                mods = self.list(game)
+                changed = 0
+                for m in mods:
+                    stage = self.staging_dir(game, m.key)
+                    fixed = []
+                    for f in m.files:
+                        parts = f.split("/")
+                        found = f
+                        if f.startswith(mp + "/") and len(parts) > n and not self._exists_any(f, stage, root, m.enabled):
+                            d = os.path.join(root if m.enabled else stage, *parts[:n])
+                            base_name = ORDER_PREFIX.sub("", parts[n])
+                            try:
+                                cands = [x for x in os.listdir(d) if ORDER_PREFIX.sub("", x) == base_name
+                                         and not x.startswith(".")]
+                            except OSError:
+                                cands = []
+                            if len(cands) == 1:
+                                found = "/".join(parts[:n] + [cands[0]] + parts[n + 1:])
+                                if not os.path.exists(os.path.join(root if m.enabled else stage, *found.split("/"))):
+                                    found = f
+                        fixed.append(found)
+                    if fixed != m.files:
+                        m.files = fixed
+                        changed += 1
+                if changed:
+                    self._save(game, mods)
+                    notes.append(f"re-linked {changed} mod(s) whose files had been renamed")
+        except Exception as e:  # noqa: BLE001 - healing must never stop the app
+            log.error("Self-heal of %s failed: %s", game.id, e)
+        return notes
+
+    @staticmethod
+    def _exists_any(f: str, stage: str, root: str, enabled: bool) -> bool:
+        rel = f.split("/")
+        return os.path.exists(os.path.join(stage, *rel)) or (enabled and os.path.exists(os.path.join(root, *rel)))
 
     def _w3_settings_path(self, game: GameProfile) -> str | None:
         root = game.game_dir(self.settings.extra_library_paths)
@@ -832,13 +998,20 @@ class ModManager:
                 sec["Priority"] = str(prio)
         with self.lock:
             tmp = path + ".tmp"
-            with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-                for sec, kv in sections.items():
-                    fh.write(f"[{sec}]\n")
-                    for k, v in kv.items():
-                        fh.write(f"{k}={v}\n")
-                    fh.write("\n")
-            os.replace(tmp, path)
+            try:
+                with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+                    for sec, kv in sections.items():
+                        fh.write(f"[{sec}]\n")
+                        for k, v in kv.items():
+                            fh.write(f"{k}={v}\n")
+                        fh.write("\n")
+                os.replace(tmp, path)
+            except OSError:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
         return "zapisano mods.settings"
 
 
