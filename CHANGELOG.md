@@ -3,6 +3,20 @@
 All notable changes to DeckNxMods, newest first. Download releases from the
 [Releases](https://github.com/NaxsiuTv/deck-nx-mods/releases) page.
 
+## New in 0.5.13.9
+
+- **Touch works in the Gaming Mode browser** - Firefox is started with `MOZ_USE_XINPUT2=1` (Flatpak and system
+  binary) and Chrome / Brave / Edge with `--touch-events=enabled`, so a finger scrolls the page instead of acting as a
+  mouse pointer.
+- **The browser comes to the front** - after opening a page DeckNxMods raises the browser window (xdotool, wmctrl or a
+  built-in X11 request), even when the browser was already running in the background.
+- **"Waiting for Browser Download" screen** (Free accounts) - big step-by-step instructions with *Bring Browser to
+  Front* and *Cancel / Back*. It closes by itself and jumps to the Downloads tab as soon as the `nxm://` link or a
+  file in `~/Downloads` is caught.
+- **install.sh restarts Steam without asking** - no more `[y/N]` that a reflexive Enter skipped: a 5 second countdown
+  (Ctrl+C skips), a clean `steam -shutdown`, the shortcut and artwork are written and Steam is started again (only
+  with a graphical session).
+
 ## New in 0.5.13.8
 
 - **Free accounts: Download from Mod Page** - instead of a button that ended in an error, the mod screen shows

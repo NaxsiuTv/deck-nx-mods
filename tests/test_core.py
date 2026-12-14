@@ -2769,9 +2769,9 @@ def test_four_part_release_versions_compare_correctly():
     assert not n("0.5.13", "0.5.13.1") and not n("0.5.13.1", "0.5.13.1") and not n("v0.5.13.0", "0.5.13")
 
 
-def test_version_is_0_5_13_8():
+def test_version_is_0_5_13_9():
     from decknxmods import __version__
-    assert __version__ == "0.5.13.8"
+    assert __version__ == "0.5.13.9"
 
 
 def _home_for_layout(update: bool, scale: float = 1.0):
@@ -3328,16 +3328,18 @@ def test_free_account_gets_download_from_mod_page_button_and_it_opens_the_files_
 def test_app_opens_files_tab_url_in_external_browser_and_starts_watching(monkeypatch):
     from types import SimpleNamespace
     from decknxmods import app as appmod
-    opened, watched = [], []
-    fake = SimpleNamespace(open_external=lambda u: opened.append(u) or True,
-                           watch_manual_downloads=lambda g, m: watched.append((g, m)))
+    opened, watched, pushed = [], [], []
+    fake = SimpleNamespace(open_external=lambda u: opened.append(u) or True, wait_screen=None, stack=[],
+                           watch_manual_downloads=lambda g, m: watched.append((g, m)), push=pushed.append)
     g = SimpleNamespace(nexus_domain="witcher3", id="witcher3")
     appmod.App.open_mod_files_page(fake, g, {"mod_id": 77, "name": "M"})
     assert opened == ["https://www.nexusmods.com/witcher3/mods/77?tab=files"] and watched
-    opened.clear(); watched.clear()
-    fake.open_external = lambda u: False                                  # browser failed: do not watch
+    assert len(pushed) == 1 and type(pushed[0]).__name__ == "BrowserWaitScreen" and fake.wait_screen is pushed[0]
+    opened.clear(); watched.clear(); pushed.clear()
+    fake.open_external = lambda u: False                                  # browser failed: do not watch / wait
+    fake.wait_screen = None
     appmod.App.open_mod_files_page(fake, g, {"mod_id": 1})
-    assert not watched
+    assert not watched and not pushed
 
 
 def test_start_download_for_free_account_opens_mod_page(monkeypatch):
@@ -3366,9 +3368,11 @@ def test_browser_choice_order_and_clean_launch(monkeypatch):
     monkeypatch.setattr(browser.shutil, "which", _fake_which({"flatpak", "firefox", "brave", "xdg-open"}))
     inst = {"com.google.Chrome", "org.mozilla.firefox"}
     monkeypatch.setattr(browser, "flatpak_installed", lambda a: a in inst)
-    assert browser.browser_command("https://x")[0] == ["flatpak", "run", "org.mozilla.firefox", "https://x"]
+    assert browser.browser_command("https://x")[0] == ["flatpak", "run", "--env=MOZ_USE_XINPUT2=1",
+                                                       "org.mozilla.firefox", "https://x"]
     inst.discard("org.mozilla.firefox")
-    assert browser.browser_command("https://x")[0][:3] == ["flatpak", "run", "com.google.Chrome"]
+    assert browser.browser_command("https://x")[0] == ["flatpak", "run", "com.google.Chrome",
+                                                       "--touch-events=enabled", "https://x"]
     inst.clear()
     inst.add("com.microsoft.Edge")
     inst.add("com.brave.Browser")
@@ -3382,7 +3386,9 @@ def test_browser_choice_order_and_clean_launch(monkeypatch):
     monkeypatch.setenv("SteamAppId", "123")
     got = {}
     monkeypatch.setattr(browser.subprocess, "Popen", lambda argv, **kw: got.update(argv=argv, **kw))
+    monkeypatch.setattr(browser, "_activate_async", lambda name: got.update(activated=name))
     assert browser.open_external("https://www.nexusmods.com/x/mods/1?tab=files") == "xdg-open"
+    assert got["activated"] == "xdg-open"
     assert got["start_new_session"] is True and "LD_PRELOAD" not in got["env"] and "SteamAppId" not in got["env"]
     with pytest.raises(ValueError):
         browser.open_external("file:///etc/passwd")
@@ -3393,6 +3399,7 @@ def test_browser_choice_order_and_clean_launch(monkeypatch):
 def test_open_external_falls_back_to_xdg_open_when_the_browser_cannot_start(monkeypatch):
     from decknxmods import browser
     monkeypatch.setattr(browser, "browser_command", lambda url: (["nonexistent-browser", url], "nb"))
+    monkeypatch.setattr(browser, "_activate_async", lambda name: None)
     runs = []
 
     def popen(argv, **kw):
@@ -3477,7 +3484,9 @@ def test_running_instance_turns_a_queued_link_into_a_download_with_the_link_key(
     g = SimpleNamespace(id="w3", nexus_domain="witcher3")
     client = SimpleNamespace(mod=lambda d, i, quiet=False: {"name": "Mod", "thumbnail": "t"},
                              files=lambda d, i: [{"file_id": 9, "name": "f.zip", "version": "1"}])
+    captured = []
     fake = SimpleNamespace(games=[g], settings=SimpleNamespace(api_key="K" * 30), client=client,
+                           wait_captured=captured.append,
                            toast=lambda t, *a, **k: toasts.append(t), pending_collection={},
                            downloads=SimpleNamespace(submit=lambda t: submitted.append(t)))
     monkeypatch.setattr(screens, "run_async", lambda app, fn, ok, err=None: ok(fn()))
@@ -3485,6 +3494,7 @@ def test_running_instance_turns_a_queued_link_into_a_download_with_the_link_key(
     t = submitted[0]
     assert (t.mod_id, t.file_id, t.nxm_key, t.nxm_expires) == (5, 9, "abcDEF", "1700000000")
     assert t.game is g and not t.local_path
+    assert captured == [g]                                                # the waiting screen is told to close
 
 
 def test_nxm_registration_is_checked_at_startup_and_repaired(monkeypatch, tmp_path):
@@ -3554,7 +3564,9 @@ def test_manual_download_is_offered_for_one_click_install_when_back_in_the_app(m
     os.utime(dl / "cool.zip", (900, 900))
     toasts, offered, submitted, dialogs = [], [], [], []
     focused = [False]
+    caught = []
     fake = SimpleNamespace(dl_watch=w, _watch_poll=0.0, pending_manual=[], toast=lambda t, *a, **k: toasts.append(t),
+                           wait_captured=caught.append,
                            stack=[SimpleNamespace(overlay=False)],
                            pg=SimpleNamespace(key=SimpleNamespace(get_focused=lambda: focused[0])),
                            downloads=SimpleNamespace(submit=lambda t: submitted.append(t)),
@@ -3563,6 +3575,7 @@ def test_manual_download_is_offered_for_one_click_install_when_back_in_the_app(m
     clock[0] += 5
     appmod.App._poll_manual_downloads(fake, 3.0)                         # complete: moved, but the user is in the browser
     assert fake.pending_manual and not offered and any("cool.zip" in t for t in toasts)
+    assert caught == [g]                                                 # waiting screen closes on the detected file
     focused[0] = True                                                    # back in DeckNxMods
     appmod.App._poll_manual_downloads(fake, 3.0)
     assert len(offered) == 1 and offered[0][2].endswith("cool.zip") and not fake.pending_manual
@@ -3684,3 +3697,182 @@ def test_settings_diagnostics_has_report_error_to_github(monkeypatch):
     opt = next(o for o in diag if o["label"] == "Report Error to GitHub")
     opt["fn"]()
     app.report_error.assert_called_once_with()
+
+
+# ------------------------------------------------------------------ v0.5.13.9
+def test_touch_scrolling_flags_for_firefox_and_chromium_browsers(monkeypatch):
+    from decknxmods import browser
+    monkeypatch.setattr(browser, "_activate_async", lambda name: None)
+    monkeypatch.setenv("LD_PRELOAD", "x")
+    # Firefox as Flatpak: --env=MOZ_USE_XINPUT2=1 BEFORE the app id (flatpak options), plus the process env
+    monkeypatch.setattr(browser.shutil, "which", _fake_which({"flatpak", "xdg-open"}))
+    monkeypatch.setattr(browser, "flatpak_installed", lambda a: a == "org.mozilla.firefox")
+    argv, name = browser.browser_command("https://x")
+    assert argv.index("--env=MOZ_USE_XINPUT2=1") < argv.index("org.mozilla.firefox") and name == "org.mozilla.firefox"
+    assert "--touch-events=enabled" not in argv
+    assert browser._env(name)["MOZ_USE_XINPUT2"] == "1"
+    # Firefox system binary: only the environment variable
+    monkeypatch.setattr(browser, "flatpak_installed", lambda a: False)
+    monkeypatch.setattr(browser.shutil, "which", _fake_which({"firefox"}))
+    argv, name = browser.browser_command("https://x")
+    assert argv == ["firefox", "https://x"] and browser._env(name)["MOZ_USE_XINPUT2"] == "1"
+    got = {}
+    monkeypatch.setattr(browser.subprocess, "Popen", lambda a, **kw: got.update(argv=a, **kw))
+    browser.open_external("https://x")
+    assert got["env"]["MOZ_USE_XINPUT2"] == "1"
+    # every Chromium based browser gets --touch-events=enabled, flatpak (after the app id) and system binary
+    for app_id in ("com.google.Chrome", "com.brave.Browser", "com.microsoft.Edge"):
+        monkeypatch.setattr(browser, "flatpak_installed", lambda a, want=app_id: a == want)
+        monkeypatch.setattr(browser.shutil, "which", _fake_which({"flatpak"}))
+        argv, name = browser.browser_command("https://x")
+        assert name == app_id and argv.index(app_id) < argv.index("--touch-events=enabled") < argv.index("https://x")
+        assert "MOZ_USE_XINPUT2" not in browser._env(name)
+    monkeypatch.setattr(browser, "flatpak_installed", lambda a: False)
+    for binary in ("google-chrome-stable", "brave-browser", "microsoft-edge-stable", "chromium"):
+        monkeypatch.setattr(browser.shutil, "which", _fake_which({binary}))
+        argv, name = browser.browser_command("https://x")
+        assert argv == [binary, "--touch-events=enabled", "https://x"]
+
+
+def test_browser_window_is_brought_to_the_front_with_retries(monkeypatch):
+    from decknxmods import browser
+    cmds, sleeps = [], []
+
+    class R:
+        def __init__(self, rc):
+            self.returncode = rc
+    results = iter([R(1), R(1), R(1), R(1), R(0)])                       # window appears after a few attempts
+    run = lambda cmd, **kw: (cmds.append(cmd), next(results))[1]
+    ok = browser.activate_window("org.mozilla.firefox", tries=5, delay=0.1, sleep=sleeps.append, run=run,
+                                 which=lambda n: "/usr/bin/" + n, x11=lambda classes: False)
+    assert ok is True
+    assert cmds[0] == ["xdotool", "search", "--onlyvisible", "--class", "firefox", "windowactivate"]
+    assert ["wmctrl", "-xa", "firefox"] in cmds and sleeps                # tried wmctrl too, and waited between rounds
+    # no X tools at all: the raw X11 _NET_ACTIVE_WINDOW fallback is used
+    seen = []
+    assert browser.activate_window("com.google.Chrome", tries=3, sleep=lambda s: None, run=run,
+                                   which=lambda n: None, x11=lambda classes: seen.append(classes) or True) is True
+    assert seen == [("Google-chrome", "google-chrome")]
+    # nothing works: gives up after `tries` and reports False instead of raising
+    assert browser.activate_window("brave-browser", tries=2, sleep=lambda s: None, run=run, which=lambda n: None,
+                                   x11=lambda c: (_ for _ in ()).throw(OSError("no display"))) is False
+    assert browser.activate_window("unknown-browser", sleep=lambda s: None) is False
+    # opening a URL starts the activation in the background
+    started = []
+    monkeypatch.setattr(browser.threading, "Thread", lambda target, args, daemon: type(
+        "T", (), {"start": lambda self: started.append((target, args))})())
+    monkeypatch.setattr(browser.shutil, "which", _fake_which({"firefox"}))
+    monkeypatch.setattr(browser, "flatpak_installed", lambda a: False)
+    monkeypatch.setattr(browser.subprocess, "Popen", lambda *a, **k: None)
+    browser.open_external("https://www.nexusmods.com/x/mods/1?tab=files")
+    assert started == [(browser.activate_window, ("firefox",))]
+
+
+def _wait_screen(monkeypatch):
+    from types import SimpleNamespace
+    import pygame
+    from decknxmods.ui import extra
+    pygame.font.init()
+    reopened = []
+    app = SimpleNamespace(wait_screen=None, open_external=reopened.append, pop=lambda s: None,
+                          status_line=lambda: "", inputs=SimpleNamespace(text_mode=False, has_pad=True),
+                          settings=SimpleNamespace(show_hints=True), update_available=False)
+    g = SimpleNamespace(id="w3", name="W3", nexus_domain="witcher3")
+    scr = extra.BrowserWaitScreen(app, g, {"mod_id": 5, "name": "Cool Mod"}, "https://www.nexusmods.com/witcher3/mods/5?tab=files")
+    app.wait_screen = scr
+    return extra, scr, app, reopened
+
+
+def test_waiting_screen_shows_the_three_steps_and_both_buttons(monkeypatch):
+    import pygame
+    from decknxmods.ui import gfx, input as inp
+    extra, scr, app, reopened = _wait_screen(monkeypatch)
+    seen = []
+    real = gfx.text
+    monkeypatch.setattr(gfx, "text", lambda surf, s, *a, **k: (seen.append(str(s)), real(surf, s, *a, **k))[1])
+    real_button = gfx.button
+    labels = []
+    monkeypatch.setattr(gfx, "button", lambda surf, rect, label, *a, **k: (labels.append(label), real_button(surf, rect, label, *a, **k))[1])
+    for sc in (1.0, 1.5):
+        gfx.set_scale(sc)
+        scr.render(pygame.Surface((int(1280 * sc), int(800 * sc))), 0.0)
+    gfx.set_scale(1.0)
+    text = " ".join(seen)
+    for must in ("Waiting for Browser Download", "Step 1", "Step 2", "Step 3", "Mod Manager Download -> Slow Download",
+                 "swipe the screen with your finger to scroll", "DeckNxMods will catch the download automatically",
+                 "Press the STEAM button and switch back to DeckNxMods to see progress", "Cool Mod"):
+        assert must in text.replace("  ", " "), must
+    assert "Bring Browser to Front" in labels and "Cancel / Back" in labels
+    # controller: A on the first button reopens / raises the browser, then B or the second button cancels
+    scr.handle_action(inp.A)
+    assert reopened == [scr.url]
+    scr.handle_action(inp.RIGHT)
+    assert scr.focus == 1
+    closed = []
+    scr.close = lambda: closed.append(1)
+    scr.handle_action(inp.A)
+    assert closed == [1] and app.wait_screen is None
+    # touch: the buttons are hit targets
+    extra2, scr2, app2, reopened2 = _wait_screen(monkeypatch)
+    scr2.render(pygame.Surface((1280, 800)), 0.0)
+    (bring, f1), (cancel, f2) = [h for h in scr2.hits if (h[0].w, h[0].h) == (400, 72)]
+    f1()
+    assert reopened2 == [scr2.url]
+    scr2.close = lambda: closed.append(2)
+    f2()
+    assert closed[-1] == 2
+
+
+def test_waiting_screen_closes_and_shows_downloads_when_a_download_is_caught(monkeypatch):
+    from types import SimpleNamespace
+    from decknxmods import app as appmod
+    from decknxmods.ui import gamescreen
+    extra, scr, app, _ = _wait_screen(monkeypatch)
+
+    class FakeGame:
+        def __init__(self, game):
+            self.game, self.tab, self.resumed = game, "browse", 0
+
+        def set_tab(self, t):
+            self.tab = t
+
+        def on_resume(self):
+            self.resumed += 1
+    monkeypatch.setattr(gamescreen, "GameScreen", FakeGame)
+    g = scr.game
+    home, gs, detail = SimpleNamespace(on_resume=lambda: None), FakeGame(g), SimpleNamespace(on_resume=lambda: None)
+    fake = SimpleNamespace(wait_screen=scr, stack=[home, gs, detail, scr], inputs=SimpleNamespace(reset=lambda: None))
+    appmod.App.wait_captured(fake, g)
+    assert fake.stack == [home, gs] and gs.tab == "local" and gs.resumed == 1 and fake.wait_screen is None
+    appmod.App.wait_captured(fake, g)                                     # nothing waiting any more: harmless
+    assert fake.stack == [home, gs]
+    # wired to both triggers
+    import inspect
+    src = inspect.getsource(appmod.App)
+    assert src.count("self.wait_captured(") == 2 and "BrowserWaitScreen" in src
+
+
+def test_mod_page_free_flow_no_longer_relies_on_a_toast(monkeypatch):
+    screens, scr, app, g = _free_detail(monkeypatch, premium=False)
+    scr.download_chosen()
+    app.open_mod_files_page.assert_called_once_with(g, scr.mod)
+    app.toast.assert_not_called()                                         # the waiting screen replaces the small note
+
+
+def test_install_script_restarts_steam_without_asking():
+    import pathlib, shutil, subprocess
+    path = pathlib.Path(__file__).resolve().parent.parent / "packaging" / "install.sh"
+    sh = path.read_text(encoding="utf-8")
+    block = sh[sh.index("if [[ $ADD_STEAM -eq 1 ]]; then\n  STEAM_WAS_RUNNING=0"):]
+    block = block[:block.index("# Always (re)install the library artwork")]
+    assert "[y/N]" not in sh and "read -r -p \"Close Steam" not in sh and "read " not in block   # no prompt around Steam
+    assert ("Restarting Steam in 5 seconds to apply the DeckNxMods shortcut and artwork "
+            "(press Ctrl+C to skip)...") in block
+    assert "for n in 5 4 3 2 1" in block and "trap 'SKIP_RESTART=1' INT" in block      # countdown, Ctrl+C skips only the restart
+    assert block.index("steam -shutdown") < block.index('"$BIN" --add-to-steam') < block.index("nohup steam")
+    assert "seq 1 40" in block                                            # waits (with a timeout) for Steam to exit
+    start = block[block.index("nohup steam") - 160:block.index("nohup steam")]
+    assert 'DISPLAY:-}${WAYLAND_DISPLAY:-}' in start                      # only restarted with a graphical session
+    assert "ASSUME_YES" not in block                                      # --yes and interactive runs behave the same
+    if shutil.which("bash"):
+        assert subprocess.run(["bash", "-n", str(path)], capture_output=True).returncode == 0

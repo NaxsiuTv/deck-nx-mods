@@ -875,3 +875,68 @@ class FilePicker(Screen):
                                         if self.rows[k]["dir"] else setattr(self, "sel", k)))
         gfx.set_clip(surf, clip)
         gfx.scrollbar(surf, area, self.scroll, len(self.rows) * pitch - 8, area.h, gap=8)
+
+
+class BrowserWaitScreen(Screen):
+    """Full-screen "Waiting for Browser Download" instructions for Free accounts. It closes by itself (and the app
+    switches to the Downloads tab) as soon as the nxm:// link or a file in ~/Downloads is caught."""
+
+    STEPS = (
+        ("Step 1", "In the browser, tap Mod Manager Download -> Slow Download "
+                   "(swipe the screen with your finger to scroll)."),
+        ("Step 2", "DeckNxMods will catch the download automatically in the background."),
+        ("Step 3", "Press the STEAM button and switch back to DeckNxMods to see progress."),
+    )
+
+    def __init__(self, app, game, mod: dict, url: str):
+        super().__init__(app)
+        self.game, self.mod, self.url = game, mod, url
+        self.focus = 0                       # 0 = Bring Browser to Front, 1 = Cancel / Back
+        self.started = time.time()
+
+    def hints(self):
+        return [("A", "Select"), ("B", "Cancel")]
+
+    def bring_to_front(self) -> None:
+        self.app.open_external(self.url)
+
+    def cancel(self) -> None:
+        if getattr(self.app, "wait_screen", None) is self:
+            self.app.wait_screen = None
+        self.close()
+
+    def handle_action(self, a: str) -> None:
+        if a in (inp.LEFT, inp.RIGHT, inp.UP, inp.DOWN):
+            self.focus = 1 - self.focus
+        elif a == inp.A:
+            (self.bring_to_front, self.cancel)[self.focus]()
+        elif a == inp.B:
+            self.cancel()
+
+    def draw(self, surf) -> None:
+        surf.fill(gfx.BG)
+        gfx.section_title(surf, "Waiting for Browser Download", (W // 2 - 380, 40), 40, max_w=760)
+        name = self.mod.get("name") or f"Mod {self.mod.get('mod_id', '')}"
+        gfx.text(surf, name, (W // 2, 108), 22, gfx.DIM, anchor="midtop", max_w=900)
+        y, x, w = 150, 90, W - 180
+        for title, body in self.STEPS:
+            lines = gfx.wrap(body, 26, w - 150)
+            h = max(96, 30 + len(lines) * 34)
+            card = pygame.Rect(x, y, w, h)
+            gfx.card(surf, card, False, 14)
+            gfx.text(surf, title, (card.x + 28, card.y + 20), 24, gfx.ACCENT, bold=True)
+            for i, ln in enumerate(lines):
+                gfx.text(surf, ln, (card.x + 150, card.y + 18 + i * 34), 26, gfx.TEXT)
+            y += h + 14
+        bw = 400
+        gap = 28
+        x0 = W // 2 - bw - gap // 2
+        bring = pygame.Rect(x0, max(y + 10, H - 170), bw, 72)
+        cancel = pygame.Rect(x0 + bw + gap, bring.y, bw, 72)
+        gfx.button(surf, bring, "Bring Browser to Front", self.t, primary=True, focused=self.focus == 0, size=24)
+        gfx.button(surf, cancel, "Cancel / Back", self.t, focused=self.focus == 1, size=24)
+        self.add_hit(bring, lambda: (setattr(self, "focus", 0), self.bring_to_front()))
+        self.add_hit(cancel, lambda: (setattr(self, "focus", 1), self.cancel()))
+        gfx.text(surf, "Watching your Downloads folder and the nxm:// hand-off...", (W // 2, bring.bottom + 22), 18,
+                 gfx.FAINT, anchor="midtop")
+        self.draw_footer(surf)

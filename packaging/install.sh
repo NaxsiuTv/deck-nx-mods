@@ -117,11 +117,20 @@ if [[ $ADD_STEAM -eq 1 ]]; then
   if pgrep -x steam >/dev/null 2>&1 || pgrep -f 'steamwebhelper' >/dev/null 2>&1; then
     STEAM_WAS_RUNNING=1
     echo
-    echo "Steam is running. To add DeckNxMods as a non-Steam game, Steam has to be closed for a"
-    echo "moment (otherwise it overwrites the change when it exits)."
-    ans="n"
-    if [[ $ASSUME_YES -eq 1 ]]; then ans="y"; else read -r -p "Close Steam and add the shortcut now? [y/N] " ans || true; fi
-    if [[ "$ans" =~ ^[Yy] ]]; then
+    echo "Restarting Steam in 5 seconds to apply the DeckNxMods shortcut and artwork (press Ctrl+C to skip)..."
+    SKIP_RESTART=0
+    trap 'SKIP_RESTART=1' INT
+    for n in 5 4 3 2 1; do
+      printf '  %s...\n' "$n"
+      sleep 1 || true
+      [[ $SKIP_RESTART -eq 1 ]] && break
+    done
+    trap - INT
+    if [[ $SKIP_RESTART -eq 1 ]]; then
+      echo "Skipped - Steam was left running."
+      STEAM_WAS_RUNNING=0
+      ADD_STEAM=0
+    else
       say "Closing Steam..."
       steam -shutdown >/dev/null 2>&1 || true
       for _ in $(seq 1 40); do
@@ -130,18 +139,21 @@ if [[ $ADD_STEAM -eq 1 ]]; then
       done
       if pgrep -x steam >/dev/null 2>&1; then
         echo "Steam is still running - skipping the automatic shortcut."
+        STEAM_WAS_RUNNING=0
         ADD_STEAM=0
       fi
-    else
-      ADD_STEAM=0
     fi
   fi
   if [[ $ADD_STEAM -eq 1 ]]; then
     say "Adding to your Steam library (resolution $STEAM_RESOLUTION)"
     "$BIN" --add-to-steam || echo "Could not add the shortcut automatically."
     if [[ $STEAM_WAS_RUNNING -eq 1 ]]; then
-      say "Starting Steam"
-      (nohup steam >/dev/null 2>&1 &) || true
+      if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+        say "Starting Steam"
+        (nohup steam >/dev/null 2>&1 &) || true
+      else
+        echo "No graphical session here - start Steam yourself to see the new shortcut."
+      fi
     fi
   else
     echo

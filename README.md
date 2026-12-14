@@ -50,8 +50,8 @@ built-in controls, any number of external pads, or the touch screen alone.
 1. Switch to **Desktop Mode**.
 2. Download `DeckNxMods-<version>-steamos-x86_64.tar.gz` from **Releases** and extract it.
 3. Double-click **"Install DeckNxMods.desktop"** (or run `./install.sh` in a terminal). The installer copies the
-   app to `~/.local/share/DeckNxMods/app`, adds a menu entry, registers `nxm://` and - after closing Steam for a
-   moment - adds **DeckNxMods to your Steam library** with artwork. The shortcut's launch options are
+   app to `~/.local/share/DeckNxMods/app`, adds a menu entry, registers `nxm://` and - after restarting Steam
+   automatically (5 second countdown, Ctrl+C skips) - adds **DeckNxMods to your Steam library** with artwork. The shortcut's launch options are
    `DECKNXMODS_SIZE=1280x800 %command%`, so it renders at the Deck's native resolution.
 4. While installing, the terminal asks you to **paste your Nexus Mods API key** (the text is hidden). Press Enter to
    keep the key that is already saved or to skip. The key goes straight to `~/.config/DeckNxMods/settings.json`

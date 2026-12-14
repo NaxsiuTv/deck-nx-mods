@@ -519,8 +519,7 @@ class ModDetailScreen(Screen):
     def open_files_tab(self) -> None:
         """Free account: the Files tab of this mod in a full browser; "Mod Manager Download" there is handed to the
         running DeckNxMods (nxm://), and a Manual Download in ~/Downloads is picked up by the watcher."""
-        self.app.open_mod_files_page(self.game, self.mod)
-        self.app.toast("On the page click \"Mod Manager Download\" (or Manual Download)", "info", 6)
+        self.app.open_mod_files_page(self.game, self.mod)       # also shows the "Waiting for Browser Download" screen
 
     def download_chosen(self) -> None:
         if self.is_free:

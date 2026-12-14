@@ -63,6 +63,7 @@ class App:
                                          on_event=lambda kind, task: self.call_soon(
                                              lambda: self._on_task_event(kind, task)))
         self._nxm_poll = 0.0
+        self.wait_screen = None                     # BrowserWaitScreen while waiting for a Free-account download
         self.dl_watch = None                        # DownloadWatcher after "Download from Mod Page"
         self._watch_poll = 0.0
         self.pending_manual: list[tuple] = []       # (game, mod, archive path) waiting for a one-click install offer
@@ -417,9 +418,29 @@ class App:
 
     def open_mod_files_page(self, game, mod: dict) -> None:
         """Free accounts: the Files tab of the mod in the browser, and watch ~/Downloads for a manual download."""
+        from .ui.extra import BrowserWaitScreen
         url = f"https://www.nexusmods.com/{game.nexus_domain}/mods/{mod['mod_id']}?tab=files"
         if self.open_external(url):
             self.watch_manual_downloads(game, mod)
+            if self.wait_screen is None or self.wait_screen not in self.stack:
+                self.wait_screen = BrowserWaitScreen(self, game, mod, url)
+                self.push(self.wait_screen)
+
+    def wait_captured(self, game) -> None:
+        """The nxm:// link or a manual download arrived: close the waiting screen and show the Downloads tab."""
+        ws, self.wait_screen = self.wait_screen, None
+        if ws is None or ws not in self.stack:
+            return
+        self.stack.remove(ws)
+        self.inputs.reset()
+        from .ui.gamescreen import GameScreen
+        idx = next((i for i, s in enumerate(self.stack)
+                    if isinstance(s, GameScreen) and getattr(s, "game", None) is game), None)
+        if idx is not None:
+            del self.stack[idx + 1:]                  # drop the mod page (and anything above) ...
+            self.stack[idx].set_tab("local")          # ... and show the Downloads tab of that game
+        if self.stack:
+            self.stack[-1].on_resume()
 
     def watch_manual_downloads(self, game, mod: dict, seconds: float = dlwatch.WATCH_SECONDS) -> None:
         dest = os.path.join(self.settings.downloads, game.id)
@@ -439,6 +460,7 @@ class App:
             for path in w.poll():
                 log.info("Manual download detected and moved: %s", os.path.basename(path))
                 self.pending_manual.append((w.game, w.mod, path))
+                self.wait_captured(w.game)
                 self.toast(f"Downloaded: {os.path.basename(path)} - return to DeckNxMods to install it", "ok", 6)
             if w.expired:
                 self.dl_watch = None
@@ -576,6 +598,7 @@ class App:
         if not self.settings.api_key:
             self.toast("Set your API key to download through nxm://", "error", 8)
             return
+        self.wait_captured(game)                     # leave the "Waiting for Browser Download" screen
 
         def fetch():
             mod = self.client.mod(link.domain, link.mod_id, quiet=True) or {}
