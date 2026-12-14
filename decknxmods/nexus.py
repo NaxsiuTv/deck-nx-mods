@@ -8,6 +8,7 @@ from __future__ import annotations
 import html
 import re
 import threading
+import time
 
 import requests
 
@@ -15,6 +16,9 @@ from . import APP_NAME, __version__, log
 
 V1 = "https://api.nexusmods.com/v1"
 V2 = "https://api.nexusmods.com/v2/graphql"
+RATE_LOW = 5            # remaining requests at which we start slowing down
+RATE_SLOW_DELAY = 1.0   # seconds between requests while the quota is nearly used up
+RATE_BLOCK_SECONDS = 60  # pause after the quota hit zero / HTTP 429 when Nexus gives no Retry-After
 TIMEOUT = 20
 
 SORTS = {
@@ -112,18 +116,50 @@ class NexusClient:
         self._lock = threading.Lock()
         self.rate_daily: str | None = None
         self.rate_hourly: str | None = None
+        self._blocked_until = 0.0            # time.monotonic() until which we do not call Nexus
+        self._blocked_what = ""
+
+    # ------------------------------------------------------------ rate limits
+    @staticmethod
+    def _int(value) -> int | None:
+        try:
+            return int(str(value).strip())
+        except (TypeError, ValueError):
+            return None
+
+    def _rate_check(self) -> None:
+        """Call before every request: refuse while paused, slow down when the quota is nearly gone."""
+        left = self._blocked_until - time.monotonic()
+        if left > 0:
+            raise NexusError(f"Nexus Mods {self._blocked_what or 'rate'} limit reached. "
+                             f"Wait about {int(left) + 1} s and try again.", 429)
+        remaining = [v for v in (self._int(self.rate_hourly), self._int(self.rate_daily)) if v is not None]
+        if remaining and min(remaining) < RATE_LOW:
+            time.sleep(RATE_SLOW_DELAY)
+
+    def _rate_note(self, r) -> None:
+        """Call after every response: remember the remaining quota and pause when it is used up or on a 429."""
+        h = r.headers
+        self.rate_daily = h.get("X-RL-Daily-Remaining", self.rate_daily)
+        self.rate_hourly = h.get("X-RL-Hourly-Remaining", self.rate_hourly)
+        hourly, daily = self._int(h.get("X-RL-Hourly-Remaining")), self._int(h.get("X-RL-Daily-Remaining"))
+        if r.status_code == 429 or hourly == 0 or daily == 0:
+            wait = self._int(h.get("Retry-After")) or RATE_BLOCK_SECONDS
+            self._blocked_until = time.monotonic() + max(1, wait)
+            self._blocked_what = "daily" if daily == 0 else "hourly" if hourly == 0 else "request"
+            log.warning("Nexus rate limit (%s): pausing requests for %s s", self._blocked_what, wait)
 
     # ---------------------------------------------------------------- v1 REST
     def _v1(self, path: str, params: dict | None = None):
         if not self.api_key:
             raise NexusError("No Nexus Mods API key - set it in Settings.")
+        self._rate_check()
         try:
             r = self.session.get(V1 + path, params=params, timeout=TIMEOUT,
                                  headers={"apikey": self.api_key})
         except requests.RequestException as e:
             raise NexusError(f"Network error: {e}") from e
-        self.rate_daily = r.headers.get("X-RL-Daily-Remaining", self.rate_daily)
-        self.rate_hourly = r.headers.get("X-RL-Hourly-Remaining", self.rate_hourly)
+        self._rate_note(r)
         if r.status_code == 200:
             return r.json()
         try:
@@ -172,15 +208,20 @@ class NexusClient:
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["apikey"] = self.api_key
+        self._rate_check()
         try:
             r = self.session.post(V2, json={"query": query, "variables": variables or {}},
                                   timeout=TIMEOUT, headers=headers)
         except requests.RequestException as e:
             raise NexusError(f"Network error: {e}") from e
+        self._rate_note(r)
         if r.status_code == 401 and self.api_key:
             # Retry anonymously – browsing does not need the key.
             r = self.session.post(V2, json={"query": query, "variables": variables or {}},
                                   timeout=TIMEOUT, headers={"Content-Type": "application/json"})
+            self._rate_note(r)
+        if r.status_code == 429:
+            raise NexusError("Nexus Mods rate limit reached. Try again later.", 429)
         try:
             payload = r.json()
         except ValueError:
@@ -422,7 +463,7 @@ class NexusClient:
             with open(tmp, "wb") as fh:
                 for chunk in r.iter_content(chunk_size=256 * 1024):
                     if cancel is not None and cancel.is_set():
-                        raise NexusError("Anulowano.")
+                        raise NexusError("Cancelled.")
                     if chunk:
                         fh.write(chunk)
                         done += len(chunk)

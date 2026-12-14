@@ -311,9 +311,8 @@ Copy the *Personal API Key* from <https://next.nexusmods.com/settings/api-keys>.
 Account & API**. Paste it with the **Paste** button, type it with the on-screen keyboard, use Steam's keyboard
 (**Steam + X**), or save it in `~/nexus_apikey.txt` and use **Load**.
 
-> Nexus Mods only allows direct downloads from apps for **Premium** accounts. With a Free account, use
-> "Mod Manager Download" on the mod page in Desktop Mode (the `nxm://` link opens DeckNxMods) or download in a
-> browser and install from the **Downloads** tab. Browsing and searching work without a key.
+> Direct in-app downloads need **Premium**; with a Free account use "Mod Manager Download" on the mod page
+> (see above). Browsing and searching work without a key.
 
 ## Adding games
 
@@ -394,16 +393,11 @@ Esc (B), F3 (X), F4 (Y), PgUp / PgDn (LB / RB), F10 (MENU), F9 (VIEW).
   the screenshots embedded in its description, and a mod's **Bugs** tab links to the bug list on nexusmods.com.
   Collection bug reports are real in-app data. The collection manifest (FOMOD choices) needs an API key; without it
   the defaults are used.
-- Mod-specific catalog notes (load orders, loaders) are best effort and untested on a real Steam Deck.
-- Not tested on a physical Steam Deck; Nexus-account features need a real API key.
 
 ## Support the project
 
 DeckNxMods is free and always will be. If it saved you time and you would like to chip in, voluntary support is
-welcome but never expected:
-
-- Ko-fi: _your link here_
-- Buy Me a Coffee: _your link here_
+welcome but never expected.
 
 Please also support the mod authors on [Nexus Mods](https://www.nexusmods.com) - endorse the mods you use.
 

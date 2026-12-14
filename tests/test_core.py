@@ -2953,3 +2953,60 @@ def test_container_filenames_do_not_count_as_conflicts(env):
     man._save(w3, reg)
     keys = health.conflicts(man, w3)
     assert "scripts/local/shared.ws" in keys and "content/blob0.bundle" not in keys and "content/metadata.store" not in keys
+
+
+class _RLResp:
+    def __init__(self, status=200, headers=None, payload=None):
+        self.status_code, self.headers, self._p = status, headers or {}, payload if payload is not None else {}
+        self.text = ""
+
+    def json(self):
+        return self._p
+
+
+def _rl_client(monkeypatch, responses):
+    from decknxmods import nexus
+    calls = []
+    c = nexus.NexusClient("test-key-not-real")
+    monkeypatch.setattr(nexus.time, "sleep", lambda s: calls.append(("sleep", s)))
+
+    def fake(*a, **k):
+        calls.append(("req", a[0] if a else ""))
+        return responses.pop(0)
+
+    monkeypatch.setattr(c.session, "get", fake)
+    monkeypatch.setattr(c.session, "post", fake)
+    return c, calls
+
+
+def test_rate_limit_zero_remaining_pauses_further_requests(monkeypatch):
+    from decknxmods import nexus
+    c, calls = _rl_client(monkeypatch, [_RLResp(200, {"X-RL-Hourly-Remaining": "0", "X-RL-Daily-Remaining": "900"}, {})])
+    c._v1("/users/validate.json")
+    with pytest.raises(nexus.NexusError) as e:
+        c._v1("/users/validate.json")
+    assert e.value.status == 429 and "hourly" in str(e.value) and "Wait" in str(e.value)
+    assert [x for x in calls if x[0] == "req"] == [("req", nexus.V1 + "/users/validate.json")]  # 2nd call never sent
+
+
+def test_rate_limit_low_remaining_slows_down_and_429_in_graphql(monkeypatch):
+    from decknxmods import nexus
+    c, calls = _rl_client(monkeypatch, [_RLResp(200, {"X-RL-Hourly-Remaining": "3"}, {}),
+                                        _RLResp(429, {"Retry-After": "30"}, {})])
+    c._v1("/users/validate.json")
+    with pytest.raises(nexus.NexusError) as e:
+        c._gql("query { x }")                       # low quota: slept first, then Nexus answers 429
+    assert ("sleep", nexus.RATE_SLOW_DELAY) in calls and e.value.status == 429
+    with pytest.raises(nexus.NexusError) as e2:
+        c._gql("query { x }")                       # now paused locally, no request is made
+    assert "30" in str(e2.value) or "Wait" in str(e2.value)
+    assert len([x for x in calls if x[0] == "req"]) == 2
+
+
+def test_no_polish_ui_strings_left():
+    import pathlib, re
+    root = pathlib.Path(__file__).resolve().parent.parent / "decknxmods"
+    pl = re.compile(r"[ąćęłńśźżĄĆĘŁŃŚŹŻ]|Anulowano|Zaktualizowano")
+    bad = [f"{f.name}:{i}" for f in root.rglob("*.py") for i, ln in enumerate(f.read_text(encoding="utf-8").splitlines(), 1)
+           if pl.search(ln) and not ln.lstrip().startswith("#")]
+    assert not bad, bad
