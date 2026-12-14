@@ -41,6 +41,12 @@ built-in controls, any number of external pads, or the touch screen alone.
 - **`nxm://` links** - the "Mod Manager Download" button on Nexus (Desktop Mode) hands the file to the running
   app (this is the way to install with a Free account).
 
+### New in 0.5.13.5
+
+- **Steam artwork now lands on the right shortcut** - the installer and the in-app updater read the shortcut's real
+  `appid` from `shortcuts.vdf` (shortcuts added by hand or by older versions use a different one), and `install.sh`
+  refreshes the library artwork on every install and update.
+
 ### New in 0.5.13.4
 
 - **Respects Nexus rate limits** - requests pause (with a clear message) when the hourly or daily quota is used up or
