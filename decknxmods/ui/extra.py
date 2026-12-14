@@ -877,6 +877,59 @@ class FilePicker(Screen):
         gfx.scrollbar(surf, area, self.scroll, len(self.rows) * pitch - 8, area.h, gap=8)
 
 
+class UpdateInstalledScreen(Screen):
+    """Gaming Mode: a new process cannot be started under Steam's control, so after an update the app closes on
+    purpose. This tells the user so (instead of a window that just vanishes) and counts down to the exit."""
+
+    overlay = True
+    TITLE = "Update installed!"
+    TEXT = "Update installed! DeckNxMods will now close \u2014 please launch it again from Steam."
+    SECONDS = 3.0
+
+    def __init__(self, app, seconds: float | None = None):
+        super().__init__(app)
+        self.left = self.SECONDS if seconds is None else float(seconds)
+        self.closing = False
+
+    def hints(self):
+        return [("A", "Close App")]
+
+    def close_app(self) -> None:
+        if self.closing:
+            return
+        self.closing = True
+        log.info("Closing after the update (Gaming Mode): the user starts the new version from Steam")
+        self.app.quit()
+
+    def update(self, dt: float) -> None:
+        if self.app.stack and self.app.stack[-1] is not self:
+            return
+        self.left -= dt
+        if self.left <= 0:
+            self.close_app()
+
+    def handle_action(self, a: str) -> None:
+        if a in (inp.A, inp.B, inp.START):          # the old files are gone: there is nothing else to do here
+            self.close_app()
+
+    def draw(self, surf) -> None:
+        shade = pygame.Surface(surf.get_size(), pygame.SRCALPHA)
+        shade.fill((0, 0, 0, 200))
+        surf.blit(shade, (0, 0))
+        card = pygame.Rect(W // 2 - 430, H // 2 - 190, 860, 380)
+        gfx.rrect(surf, gfx.PANEL, card, 18)
+        gfx.rrect(surf, gfx.ACCENT, card, 18, width=2)
+        gfx.text(surf, self.TITLE, (card.centerx, card.y + 34), 34, gfx.OK, bold=True, anchor="midtop")
+        rest = self.TEXT.split("! ", 1)[1]
+        for i, ln in enumerate(gfx.wrap(rest, 26, card.w - 90, max_lines=3)):
+            gfx.text(surf, ln, (card.centerx, card.y + 100 + i * 36), 26, gfx.TEXT, anchor="midtop")
+        secs = max(0, int(self.left + 0.999))
+        gfx.text(surf, f"Closing in {secs} s...", (card.centerx, card.y + 232), 20, gfx.DIM, anchor="midtop")
+        btn = pygame.Rect(card.centerx - 170, card.bottom - 100, 340, 68)
+        gfx.button(surf, btn, "Close App", self.t, primary=True, focused=True, size=24)
+        self.add_hit(btn, self.close_app)
+
+
 class BrowserWaitScreen(Screen):
     """Full-screen "Waiting for Browser Download" instructions for Free accounts. It closes by itself (and the app
     switches to the Downloads tab) as soon as the nxm:// link or a file in ~/Downloads is caught."""

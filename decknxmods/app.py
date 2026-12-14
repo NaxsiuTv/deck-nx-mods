@@ -315,6 +315,10 @@ class App:
 
         def ok(_):
             self.update_busy = False
+            if self.in_gaming_mode():                # no new process can be started under Steam: close on purpose
+                self.update_state = "Update installed"
+                self.call_soon(self.show_update_installed)
+                return
             self.update_state = "Restarting..."
             self.toast("Updated - restarting", "ok", 3)
             self.call_soon(self.restart)
@@ -327,6 +331,18 @@ class App:
 
         self.update_state = "Downloading..."
         run_async(self, lambda: selfupdate.perform(info, token, progress=progress), ok, err)
+
+    @staticmethod
+    def in_gaming_mode() -> bool:
+        """Started by Steam (Gaming Mode / Gamescope), where a self-restart would not be tracked by Steam."""
+        env = os.environ
+        return bool(env.get("SteamAppId") or env.get("SteamGameId") or env.get("GAMESCOPE_WAYLAND_DISPLAY")
+                    or (env.get("XDG_CURRENT_DESKTOP") or "").lower() == "gamescope")
+
+    def show_update_installed(self) -> None:
+        from .ui.extra import UpdateInstalledScreen
+        if not any(isinstance(s, UpdateInstalledScreen) for s in self.stack):
+            self.push(UpdateInstalledScreen(self))
 
     def restart(self) -> None:
         """Leave cleanly (queue saved, installs finished), then replace this process with the new version."""

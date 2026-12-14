@@ -3,6 +3,20 @@
 All notable changes to DeckNxMods, newest first. Download releases from the
 [Releases](https://github.com/NaxsiuTv/deck-nx-mods/releases) page.
 
+## New in 0.5.13.13
+
+- **Clear message after an update in Gaming Mode** - Steam cannot track a process the app starts itself, so after
+  *Update & Restart* DeckNxMods now shows "Update installed! DeckNxMods will now close - please launch it again from
+  Steam." with a 3 second countdown and a *Close App* button (A), then exits on purpose. On the desktop the app still
+  restarts itself.
+- **No pile of old tabs in Firefox** - before DeckNxMods starts a fresh Firefox it deletes the session-restore files
+  (`sessionstore.jsonlz4`, `sessionstore-backups/recovery.*`) of the Flatpak and system profiles, so the page you asked
+  for is the only tab. Cookies and the Nexus Mods login are untouched, and a Firefox that is already running is never
+  touched.
+- **Collections refresh themselves** - a mod finishing its download / install in the background, or coming back to the
+  collection after a browser download, flips it to *Installed* at once. New *Refresh* button (and the View button) for
+  a manual refresh.
+
 ## New in 0.5.13.12
 
 - **Collections use the full browser too** - *Get* on a collection mod (Free account) no longer opens Steam's overlay

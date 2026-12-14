@@ -76,6 +76,15 @@ class CollectionScreen(Screen):
     def on_resume(self) -> None:
         self._refresh()
 
+    def on_task_done(self, task) -> None:
+        """A download / install finished in the background: the list shows it as Installed right away."""
+        self._refresh()
+
+    def refresh(self) -> None:
+        self._refresh()
+        have, total = self.counts()
+        self.app.toast(f"Refreshed: {have} of {total} installed", "info", 2.5)
+
     def load_bugs(self) -> None:
         if self.bugs_state:
             return
@@ -104,7 +113,7 @@ class CollectionScreen(Screen):
 
     # ---------------------------------------------------------------- input
     def hints(self):
-        return [("A", "Select"), ("Y", "Install"), ("B", "Back")]
+        return [("A", "Select"), ("Y", "Install"), ("View", "Refresh"), ("B", "Back")]
 
     def counts(self) -> tuple[int, int]:
         mods = self.col.get("mods", [])
@@ -118,17 +127,26 @@ class CollectionScreen(Screen):
             self.set_tab((self.tab + (-1 if a == inp.LB else 1)) % len(self.TABS))
         elif a == inp.Y:
             self.install()
+        elif a == inp.SELECT:
+            self.refresh()
         elif a == inp.X:
             self.app.open_url(self._page_url())
-        elif self.focus in ("install", "page"):
+        elif self.focus in ("install", "page", "refresh"):
+            order = ["install", "page", "refresh"]
+            i = order.index(self.focus)
             if a == inp.UP:
-                self.focus = "install"
+                self.focus = order[max(0, i - 1)]
             elif a == inp.DOWN:
-                self.focus = "page"
+                self.focus = order[min(len(order) - 1, i + 1)]
             elif a == inp.RIGHT:
                 self.focus = "list"
             elif a == inp.A:
-                self.install() if self.focus == "install" else self.app.open_url(self._page_url())
+                if self.focus == "install":
+                    self.install()
+                elif self.focus == "page":
+                    self.app.open_url(self._page_url())
+                else:
+                    self.refresh()
         else:
             self._list_action(a)
 
@@ -295,7 +313,11 @@ class CollectionScreen(Screen):
         pg = pygame.Rect(left.x, y, left.w, gfx.BTN_H)
         gfx.button(surf, pg, "Open on Nexus Mods", self.t, focused=self.focus == "page", size=18)
         self.add_hit(pg, lambda: (setattr(self, "focus", "page"), self.app.open_url(self._page_url())))
-        y = pg.bottom + 12
+        y = pg.bottom + 10
+        rf = pygame.Rect(left.x, y, left.w, gfx.BTN_H)
+        gfx.button(surf, rf, "Refresh", self.t, focused=self.focus == "refresh", size=18)
+        self.add_hit(rf, lambda: (setattr(self, "focus", "refresh"), self.refresh()))
+        y = rf.bottom + 10
         if not self.app.settings.nexus_premium and self.app.settings.api_key:
             for i, ln in enumerate(gfx.wrap("Free account: archives are fetched one by one with \"Get\" "
                                             "(Mod Manager Download).", 14, left.w, max_lines=3)):

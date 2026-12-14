@@ -2769,10 +2769,10 @@ def test_four_part_release_versions_compare_correctly():
     assert not n("0.5.13", "0.5.13.1") and not n("0.5.13.1", "0.5.13.1") and not n("v0.5.13.0", "0.5.13")
 
 
-def test_version_is_0_5_13_12():
+def test_version_is_0_5_13_13():
     from decknxmods import __version__, updates
-    assert __version__ == "0.5.13.12"
-    assert updates.is_newer_release("v0.5.13.12", "0.5.13.11") and not updates.is_newer_release("0.5.13.11", "0.5.13.12")
+    assert __version__ == "0.5.13.13"
+    assert updates.is_newer_release("v0.5.13.13", "0.5.13.12") and not updates.is_newer_release("0.5.13.12", "0.5.13.13")
 
 
 def _home_for_layout(update: bool, scale: float = 1.0):
@@ -4273,6 +4273,8 @@ def _no_real_release_page(monkeypatch, tmp_path_factory):
     monkeypatch.setattr(config, "CACHE_DIR", str(tmp_path_factory.mktemp("cache")))   # browser / cover state files
     monkeypatch.setattr(browser, "_last_open", None)
     monkeypatch.setattr(browser, "_last", None)
+    real_dirs = browser.firefox_profile_dirs                                         # never touch the real profile:
+    monkeypatch.setattr(browser, "firefox_profile_dirs", lambda home=None: [] if home is None else real_dirs(home))
 
 
 # ---- update check through the github.com redirect (no API rate limit)
@@ -4697,3 +4699,221 @@ def test_home_card_asks_for_a_fallback_cover_when_the_picture_does_not_load():
     import threading
     cache._lock, cache._raw = threading.Lock(), {"bad.jpg": None, "ok.jpg": object()}
     assert cache.failed("bad.jpg") is True and cache.failed("ok.jpg") is False and cache.failed("new.jpg") is False
+
+
+# ------------------------------------------------------------------ v0.5.13.13
+def _make_firefox_profiles(home):
+    made = {}
+    for key, base in (("flatpak", home / ".var/app/org.mozilla.firefox/.mozilla/firefox"),
+                      ("system", home / ".mozilla/firefox")):
+        prof = base / "abcd.default-release"
+        (prof / "sessionstore-backups").mkdir(parents=True)
+        for f in ("prefs.js", "cookies.sqlite", "places.sqlite", "logins.json", "sessionstore.jsonlz4"):
+            (prof / f).write_bytes(b"data")
+        for f in ("recovery.jsonlz4", "recovery.baklz4", "previous.jsonlz4"):
+            (prof / "sessionstore-backups" / f).write_bytes(b"tabs")
+        junk = base / "Crash Reports"                                            # not a profile: left alone
+        junk.mkdir()
+        (junk / "sessionstore.jsonlz4").write_bytes(b"x")
+        made[key] = prof
+    return made
+
+
+def test_firefox_session_files_are_removed_but_the_rest_of_the_profile_stays(tmp_path):
+    from decknxmods import browser
+    made = _make_firefox_profiles(tmp_path)
+    removed = browser.clean_firefox_session(str(tmp_path))
+    assert len(removed) == 6                                                        # 3 files in each of the 2 profiles
+    for prof in made.values():
+        assert not (prof / "sessionstore.jsonlz4").exists()
+        assert not (prof / "sessionstore-backups" / "recovery.jsonlz4").exists()
+        assert not (prof / "sessionstore-backups" / "recovery.baklz4").exists()
+        for keep in ("cookies.sqlite", "prefs.js", "places.sqlite", "logins.json"):  # Nexus login survives
+            assert (prof / keep).read_bytes() == b"data", keep
+        assert (prof / "sessionstore-backups" / "previous.jsonlz4").exists()        # only what restores the tabs goes
+    assert (tmp_path / ".mozilla/firefox/Crash Reports/sessionstore.jsonlz4").exists()   # not a profile
+    assert browser.clean_firefox_session(str(tmp_path)) == []                        # nothing left, harmless
+    assert browser.clean_firefox_session(str(tmp_path / "nohome")) == []
+
+
+def test_session_is_only_cleared_for_a_fresh_firefox_started_by_the_app(monkeypatch):
+    from decknxmods import browser
+    cleaned = []
+    monkeypatch.setattr(browser, "clean_firefox_session", lambda home=None: cleaned.append(1) or [])
+    monkeypatch.setattr(browser.subprocess, "Popen", lambda argv, **kw: type("P", (), {"pid": 9})())
+    monkeypatch.setattr(browser, "_activate_async", lambda n: None)
+    monkeypatch.setattr(browser, "flatpak_installed", lambda a: a == "org.mozilla.firefox")
+    monkeypatch.setattr(browser.shutil, "which", _fake_which({"flatpak"}))
+    state = {"running": False}
+    monkeypatch.setattr(browser, "browser_running", lambda n: state["running"])
+    browser.open_external("https://a")
+    assert cleaned == [1]                                                           # nothing was running: ours, cleared
+    for running in (True, None):                                                    # the user's own Firefox / unknown
+        cleaned.clear()
+        state["running"] = running
+        browser._last, browser._last_open = None, None
+        browser.open_external("https://b")
+        assert cleaned == [], running
+    cleaned.clear()
+    state["running"] = False
+    monkeypatch.setattr(browser, "flatpak_installed", lambda a: a == "com.google.Chrome")
+    browser._last, browser._last_open = None, None
+    browser.open_external("https://c")
+    assert cleaned == []                                                            # other browsers have no such files
+
+
+def _collection_for_refresh(monkeypatch):
+    from types import SimpleNamespace
+    from decknxmods.ui import collection
+    from decknxmods.ui.collection import CollectionScreen
+    scr = CollectionScreen.__new__(CollectionScreen)
+    mods = [{"mod_id": 1, "file_id": 10, "name": "A", "size": 5}, {"mod_id": 2, "file_id": 20, "name": "B", "size": 5}]
+    scr.game = SimpleNamespace(id="w3", name="W3", nexus_domain="witcher3")
+    scr.col = {"slug": "abc", "name": "C", "mods": mods, "author": "me", "revision": 1}
+    scr.domain, scr.focus, scr.tab, scr.sel, scr.scroll, scr.desc_scroll = "witcher3", "install", 0, 0, 0.0, 0.0
+    scr.loading, scr.error, scr.busy, scr.desc_lines, scr.bug_total = False, "", False, None, None
+    scr.status, scr.hits, scr.t = {}, [], 0.0
+    installed = set()
+    monkeypatch.setattr(collection.cols, "status", lambda m, g, c: {(x["mod_id"], x["file_id"]): ("installed" if x["mod_id"] in installed else "missing") for x in c["mods"]})
+    toasts = []
+    scr.app = SimpleNamespace(mods=None, toast=lambda *a, **k: toasts.append(a), settings=SimpleNamespace(nexus_premium=False, api_key="K"),
+                              open_url=lambda u: None)
+    return scr, installed, toasts
+
+
+def test_collection_statuses_refresh_when_a_mod_finishes_installing(monkeypatch):
+    from types import SimpleNamespace
+    from decknxmods import app as appmod
+    scr, installed, toasts = _collection_for_refresh(monkeypatch)
+    scr._refresh()
+    assert scr.counts() == (0, 2)
+    installed.add(1)                                                                # finished in the background
+    scr.on_task_done(SimpleNamespace(mod_id=1))                                     # what App._on_task_event calls
+    assert scr.status[(1, 10)] == "installed" and scr.counts() == (1, 2)
+    # wired through the real app event: every screen on the stack with on_task_done is told
+    notified = []
+    fake = SimpleNamespace(toast=lambda *a, **k: None, stack=[SimpleNamespace(), scr])
+    scr.on_task_done = lambda t: notified.append(t)
+    appmod.App._on_task_event(fake, "done", SimpleNamespace(name="A", error=""))
+    assert len(notified) == 1
+    # coming back to the collection after a browser download refreshes as well
+    installed.add(2)
+    scr.__dict__.pop("on_task_done")
+    scr.on_resume()
+    assert scr.counts() == (2, 2)
+
+
+def test_collection_refresh_button_and_shortcut(monkeypatch):
+    import pygame
+    from decknxmods.ui import gfx, input as inp
+    scr, installed, toasts = _collection_for_refresh(monkeypatch)
+    scr._refresh()
+    installed.add(2)
+    scr.handle_action(inp.SELECT)                                                   # the View button
+    assert scr.counts() == (1, 2) and toasts and "1 of 2" in toasts[-1][0]
+    installed.add(1)
+    scr.focus = "page"
+    scr.handle_action(inp.DOWN)
+    assert scr.focus == "refresh"
+    scr.handle_action(inp.DOWN)
+    assert scr.focus == "refresh"
+    scr.handle_action(inp.A)
+    assert scr.counts() == (2, 2)
+    scr.handle_action(inp.UP)
+    assert scr.focus == "page" and ("View", "Refresh") in scr.hints()
+    # touch: the button is drawn and hit-testable at both scales, and the Free hint below it stays on screen
+    seen = []
+    real = gfx.text
+    monkeypatch.setattr(gfx, "text", lambda surf, s, pos, *a, **k: (seen.append((str(s), pos)), real(surf, s, pos, *a, **k))[1])
+    for sc in (1.0, 1.5):
+        gfx.set_scale(sc)
+        scr.hits = []
+        scr.focus = "install"
+        installed.clear()
+        scr._refresh()
+        scr.draw(pygame.Surface((int(1280 * sc), int(800 * sc))))
+    gfx.set_scale(1.0)
+    assert any(s == "Refresh" for s, _ in seen)
+    gfx.set_scale(1.0)
+    scr.hits = []
+    scr.draw(pygame.Surface((1280, 800)))
+    pos = next(p for s, p in seen if s == "Refresh")
+    tap = next(fn for r, fn in scr.hits if r.collidepoint(pos) and r.w < 600 and r.h <= gfx.BTN_H)   # tap on the button
+    toasts.clear()
+    installed.update({1, 2})
+    tap()
+    assert scr.counts() == (2, 2) and scr.focus == "refresh" and toasts
+    hint_ys = [p[1] for s, p in seen if s.startswith("Free account") or "Mod Manager Download" in s]
+    assert all(y < gfx.H - gfx.FOOTER_H for y in hint_ys)
+
+
+def test_update_in_gaming_mode_shows_the_close_message_instead_of_restarting(monkeypatch):
+    from types import SimpleNamespace
+    from decknxmods import app as appmod, selfupdate
+    from decknxmods.ui import screens
+    monkeypatch.setattr(selfupdate, "perform", lambda info, token, progress=None: "/app")
+    monkeypatch.setattr(screens, "run_async", lambda app, fn, ok=None, err=None: ok(fn()))
+    log_ = []
+
+    def fake():
+        return SimpleNamespace(update_busy=False, update_info={"latest": "9"}, settings=SimpleNamespace(github_token=""),
+                               update_state="", toast=lambda *a, **k: log_.append(("toast",) + a), call_soon=lambda f: f(),
+                               restart=lambda: log_.append("restart"), show_update_installed=lambda: log_.append("modal"),
+                               in_gaming_mode=lambda: gaming[0])
+    gaming = [True]
+    appmod.App.run_update(fake())
+    assert log_ == ["modal"]                                                        # no restart under Steam
+    log_.clear()
+    gaming[0] = False                                                               # desktop: the old behaviour
+    appmod.App.run_update(fake())
+    assert "restart" in log_ and "modal" not in log_
+    for env, want in (({"SteamAppId": "1"}, True), ({"SteamGameId": "2"}, True), ({"GAMESCOPE_WAYLAND_DISPLAY": "g"}, True),
+                      ({}, False)):
+        for k in ("SteamAppId", "SteamGameId", "GAMESCOPE_WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP"):
+            monkeypatch.delenv(k, raising=False)
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        assert appmod.App.in_gaming_mode() is want
+
+
+def test_update_installed_screen_text_countdown_and_close_button(monkeypatch):
+    import pygame
+    from types import SimpleNamespace
+    from decknxmods.ui import gfx, input as inp
+    from decknxmods.ui.extra import UpdateInstalledScreen
+    quits = []
+    app = SimpleNamespace(stack=[], settings=SimpleNamespace(touch_speed=1.0), quit=lambda: quits.append(1))
+    scr = UpdateInstalledScreen(app)
+    app.stack.append(scr)
+    assert scr.TEXT == "Update installed! DeckNxMods will now close \u2014 please launch it again from Steam."
+    seen = []
+    real = gfx.text
+    monkeypatch.setattr(gfx, "text", lambda surf, s, *a, **k: (seen.append(str(s)), real(surf, s, *a, **k))[1])
+    for sc in (1.0, 1.5):
+        gfx.set_scale(sc)
+        scr.render(pygame.Surface((int(1280 * sc), int(800 * sc))), 0.0)
+    gfx.set_scale(1.0)
+    text = " ".join(seen)
+    assert "Update installed!" in text and "DeckNxMods will now close" in text and "launch it again from Steam" in text
+    assert "Closing in 3 s" in text
+    # countdown: nothing for 2 s, then the app closes by itself (once)
+    scr.update(1.0)
+    scr.update(1.0)
+    assert quits == []
+    scr.update(1.5)
+    scr.update(1.0)
+    assert quits == [1]
+    # A (and a tap on Close App) closes at once
+    quits.clear()
+    scr2 = UpdateInstalledScreen(app, seconds=3)
+    scr2.render(pygame.Surface((1280, 800)), 0.0)
+    scr2.handle_action(inp.A)
+    assert quits == [1]
+    scr3 = UpdateInstalledScreen(app)
+    scr3.render(pygame.Surface((1280, 800)), 0.0)
+    quits.clear()
+    scr3.hits[-1][1]()
+    assert quits == [1] and ("A", "Close App") in scr3.hints()
+    import inspect
+    from decknxmods import app as appmod
+    assert "UpdateInstalledScreen" in inspect.getsource(appmod.App.show_update_installed)

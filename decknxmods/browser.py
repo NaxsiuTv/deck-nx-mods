@@ -528,6 +528,48 @@ def open_external(url: str) -> str:
         return _open_locked(url)
 
 
+SESSION_FILES = ("sessionstore.jsonlz4",)
+SESSION_BACKUPS = ("recovery.jsonlz4", "recovery.baklz4")
+
+
+def firefox_profile_dirs(home: str | None = None) -> list[str]:
+    home = home or os.path.expanduser("~")
+    out: list[str] = []
+    for base in (os.path.join(home, ".var", "app", "org.mozilla.firefox", ".mozilla", "firefox"),
+                 os.path.join(home, ".mozilla", "firefox")):
+        try:
+            names = sorted(os.listdir(base))
+        except OSError:
+            continue
+        for n in names:
+            d = os.path.join(base, n)
+            # only real profiles (they hold prefs.js / cookies / places), never other folders next to them
+            if os.path.isdir(d) and any(os.path.exists(os.path.join(d, f))
+                                        for f in ("prefs.js", "cookies.sqlite", "places.sqlite")):
+                out.append(d)
+    return out
+
+
+def clean_firefox_session(home: str | None = None) -> list[str]:
+    """Remove Firefox's session-restore files so a new instance opens only the page we ask for instead of bringing
+    back the tabs of a browser that was closed by force. Cookies, logins and everything else stay. Only call it when
+    no Firefox is running. Returns the removed paths."""
+    removed: list[str] = []
+    for prof in firefox_profile_dirs(home):
+        targets = [os.path.join(prof, f) for f in SESSION_FILES]
+        targets += [os.path.join(prof, "sessionstore-backups", f) for f in SESSION_BACKUPS]
+        for t in targets:
+            try:
+                if os.path.isfile(t):
+                    os.remove(t)
+                    removed.append(t)
+            except OSError as e:
+                log.info("Could not remove %s: %s", t, e)
+    if removed:
+        log.info("Cleared %d Firefox session-restore file(s)", len(removed))
+    return removed
+
+
 def _open_locked(url: str) -> str:
     global _last, _last_open
     now = time.time()
@@ -541,6 +583,11 @@ def _open_locked(url: str) -> str:
     ours = (running is False) or bool(running and ((prev and prev.we_started and prev.name == name)
                                                    or _owned_alive(name)))
     proc = None
+    if is_firefox(name) and running is False:     # a fresh instance of ours: do not restore the old tabs
+        try:
+            clean_firefox_session()
+        except Exception as e:  # noqa: BLE001 - tidying up must never stop the page from opening
+            log.info("Firefox session cleanup skipped: %s", e)
     try:
         proc = subprocess.Popen(argv, env=_env(name), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, start_new_session=True)
