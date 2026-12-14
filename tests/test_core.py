@@ -2769,9 +2769,9 @@ def test_four_part_release_versions_compare_correctly():
     assert not n("0.5.13", "0.5.13.1") and not n("0.5.13.1", "0.5.13.1") and not n("v0.5.13.0", "0.5.13")
 
 
-def test_version_is_0_5_13_3():
+def test_version_is_0_5_13_4():
     from decknxmods import __version__
-    assert __version__ == "0.5.13.3"
+    assert __version__ == "0.5.13.4"
 
 
 def _home_for_layout(update: bool, scale: float = 1.0):

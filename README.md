@@ -41,6 +41,12 @@ built-in controls, any number of external pads, or the touch screen alone.
 - **`nxm://` links** - the "Mod Manager Download" button on Nexus (Desktop Mode) hands the file to the running
   app (this is the way to install with a Free account).
 
+### New in 0.5.13.4
+
+- **Respects Nexus rate limits** - requests pause (with a clear message) when the hourly or daily quota is used up or
+  Nexus answers HTTP 429, and slow down when it is nearly gone. GraphQL requests handle 429 too.
+- Small tidy-ups: English-only CLI/UI messages, README clean-up.
+
 ### New in 0.5.13.3
 
 - **Witcher 3: "Mod Verification" fixes** - Install and Fix / Fix all hoist `content/` and `scripts/` that are buried
