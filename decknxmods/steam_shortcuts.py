@@ -149,7 +149,7 @@ def existing_shortcut_ids(cfg: str, exe_path: str, name: str = APP_NAME) -> set[
         ename = str(_field(v, "AppName") or "")
         exe = str(_field(v, "Exe") or "").strip()
         ours = (ename.lower() == name.lower() or _exe_key(exe) == here
-                or os.path.splitext(os.path.basename(_exe_key(exe)))[0] == name.lower())   # also DeckNxMods.sh / old layouts
+                or os.path.splitext(os.path.basename(_exe_key(exe)))[0].lower() == name.lower())   # also DeckNxMods.sh / old layouts
         if not ours:
             continue
         raw = _field(v, "appid")
