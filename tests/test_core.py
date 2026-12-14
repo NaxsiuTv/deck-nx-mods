@@ -4031,6 +4031,7 @@ def test_opening_a_page_remembers_whether_the_browser_was_ours(monkeypatch):
     monkeypatch.setattr(browser, "flatpak_installed", lambda a: False)
     state = {"running": False}
     monkeypatch.setattr(browser, "window_exists", lambda name: state["running"])
+    monkeypatch.setattr(browser, "process_running", lambda name, *a: None)        # never the real /proc of the machine
     browser._last = None
     browser.open_external("https://x")                                       # nothing was running: ours
     assert browser.last_launch().we_started is True and browser.last_launch().proc == "PROC"
