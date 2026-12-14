@@ -881,12 +881,15 @@ class BrowserWaitScreen(Screen):
     """Full-screen "Waiting for Browser Download" instructions for Free accounts. It closes by itself (and the app
     switches to the Downloads tab) as soon as the nxm:// link or a file in ~/Downloads is caught."""
 
-    STEPS = (
-        ("Step 1", "In the browser, tap Mod Manager Download -> Slow Download "
-                   "(swipe the screen with your finger to scroll)."),
-        ("Step 2", "DeckNxMods will catch the download automatically in the background."),
-        ("Step 3", "Press the STEAM button and switch back to DeckNxMods to see progress."),
+    # Gaming Mode (Gamescope): a finger in the external browser mostly clicks, so scrolling is on the right stick.
+    CONTROLS = (
+        ("Scroll page", "Use Right Joystick (Up/Down) or Right Trackpad"),
+        ("Click / Select", "Tap screen with finger or press R2"),
+        ("Download", "Tap Mod Manager Download (or Manual Download) -> Slow Download - "
+                     "browser will close automatically once download starts."),
     )
+    DOWNLOAD_NO_CLOSE = ("Tap Mod Manager Download (or Manual Download) -> Slow Download - "
+                         "DeckNxMods will catch the download automatically.")
 
     def __init__(self, app, game, mod: dict, url: str):
         super().__init__(app)
@@ -919,14 +922,17 @@ class BrowserWaitScreen(Screen):
         name = self.mod.get("name") or f"Mod {self.mod.get('mod_id', '')}"
         gfx.text(surf, name, (W // 2, 108), 22, gfx.DIM, anchor="midtop", max_w=900)
         y, x, w = 150, 90, W - 180
-        for title, body in self.STEPS:
-            lines = gfx.wrap(body, 26, w - 150)
-            h = max(96, 30 + len(lines) * 34)
+        closes = getattr(getattr(self.app, "settings", None), "after_browser", "close") == "close"
+        for title, body in self.CONTROLS:
+            if title == "Download" and not closes:
+                body = self.DOWNLOAD_NO_CLOSE
+            lines = gfx.wrap(body, 26, w - 270)
+            h = max(88, 30 + len(lines) * 34)
             card = pygame.Rect(x, y, w, h)
             gfx.card(surf, card, False, 14)
-            gfx.text(surf, title, (card.x + 28, card.y + 20), 24, gfx.ACCENT, bold=True)
+            gfx.text(surf, title, (card.x + 28, card.y + 20), 24, gfx.ACCENT, bold=True, max_w=210)
             for i, ln in enumerate(lines):
-                gfx.text(surf, ln, (card.x + 150, card.y + 18 + i * 34), 26, gfx.TEXT)
+                gfx.text(surf, ln, (card.x + 250, card.y + 18 + i * 34), 26, gfx.TEXT)
             y += h + 14
         bw = 400
         gap = 28
@@ -937,6 +943,7 @@ class BrowserWaitScreen(Screen):
         gfx.button(surf, cancel, "Cancel / Back", self.t, focused=self.focus == 1, size=24)
         self.add_hit(bring, lambda: (setattr(self, "focus", 0), self.bring_to_front()))
         self.add_hit(cancel, lambda: (setattr(self, "focus", 1), self.cancel()))
-        gfx.text(surf, "Watching your Downloads folder and the nxm:// hand-off...", (W // 2, bring.bottom + 22), 18,
-                 gfx.FAINT, anchor="midtop")
+        gfx.text(surf, "Watching your Downloads folder and the nxm:// hand-off. Press the STEAM button to come back "
+                       "to DeckNxMods at any time.", (W // 2, bring.bottom + 22), 18, gfx.FAINT, anchor="midtop",
+                 max_w=W - 120)
         self.draw_footer(surf)

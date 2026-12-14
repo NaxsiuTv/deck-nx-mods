@@ -6,7 +6,9 @@ Order: Firefox, Chrome, Brave, Edge (Flatpak first, then the system binary), and
 """
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -269,10 +271,43 @@ class Launch:
 
     def __init__(self, name: str, we_started: bool, proc=None):
         self.name, self.we_started, self.proc = name, we_started, proc
+        self.pid = getattr(proc, "pid", None) if proc is not None else None
         self.at = time.time()
 
 
 _last: Launch | None = None
+_open_lock = threading.Lock()
+_last_open: tuple[str, float, str] | None = None     # (url, time, browser name) of the last page opened
+DEBOUNCE_SECONDS = 5.0                               # the same page is never opened twice within this time
+
+
+def _state_path() -> str:
+    return os.path.join(config.CACHE_DIR, "browser-launch.json")
+
+
+def _remember_launch(launch: "Launch | None") -> None:
+    """Persist the browser DeckNxMods started, so a browser that survived a failed close (or an app restart) is still
+    recognised as ours and never mistaken for the user's own."""
+    try:
+        if launch is None or not launch.we_started or not launch.pid:
+            if os.path.exists(_state_path()):
+                os.remove(_state_path())
+            return
+        os.makedirs(config.CACHE_DIR, exist_ok=True)
+        with open(_state_path(), "w", encoding="utf-8") as fh:
+            json.dump({"name": launch.name, "pid": launch.pid, "at": launch.at}, fh)
+    except OSError:
+        pass
+
+
+def _owned_alive(name: str, proc_dir: str = "/proc") -> bool:
+    """True when the browser we started earlier (possibly before an app restart) is still running."""
+    try:
+        with open(_state_path(), encoding="utf-8") as fh:
+            st = json.load(fh)
+        return st.get("name") == name and int(st.get("pid") or 0) > 0 and os.path.isdir(os.path.join(proc_dir, str(int(st["pid"]))))
+    except (OSError, ValueError, TypeError):
+        return False
 
 
 def last_launch() -> Launch | None:
@@ -388,7 +423,6 @@ def close_launched(run=subprocess.run, which=shutil.which, x11=_x11_op, sleep=ti
     launch = _last
     if launch is None or not launch.we_started:
         return False
-    _last = None
     classes = WINDOW_CLASSES.get(launch.name, ())
     done = False
     for cls in classes:
@@ -417,6 +451,9 @@ def close_launched(run=subprocess.run, which=shutil.which, x11=_x11_op, sleep=ti
         killed = _hard_kill(launch, run, which, sleep)
         log.info("Browser did not close politely - killed: %s", killed)
         done = done or killed
+    if done:
+        _last = None                                     # ownership ends only when the browser really went away
+        _remember_launch(None)
     log.info("Browser closed after the download: %s", done)
     return done
 
@@ -450,14 +487,30 @@ AFTER_MODES = ("close", "focus", "stay")
 LAUNCH_VALID_SECONDS = 1800          # a download caught much later is not "the one we opened the browser for"
 
 
-def after_download(mode: str, own_window: int | None) -> list[str]:
+def notify(body: str, title: str = "DeckNxMods", which=shutil.which, popen=subprocess.Popen) -> bool:
+    """Desktop notification (``notify-send``) when the tool exists. Never raises."""
+    exe = which("notify-send")
+    if not exe:
+        return False
+    clean = re.sub(r"[\x00-\x1f\x7f]", " ", body or "").strip()[:160]
+    try:
+        popen(["notify-send", title, clean], env=_env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+              stderr=subprocess.DEVNULL, start_new_session=True)
+        return True
+    except OSError:
+        return False
+
+
+def after_download(mode: str, own_window: int | None, notice: str = "") -> list[str]:
     """What to do with the windows once a download was caught: ``close`` the browser DeckNxMods started and return
     to the app, ``focus`` the app only, ``stay`` in the browser. Returns the actions performed. Only acts when a
     browser was opened by DeckNxMods (``last_launch()``)."""
     mode = mode if mode in AFTER_MODES else "close"
-    if mode == "stay" or _last is None or time.time() - _last.at > LAUNCH_VALID_SECONDS:
-        return []
     done: list[str] = []
+    if notice and notify(notice):                        # immediately, whatever happens to the windows afterwards
+        done.append("notify")
+    if mode == "stay" or _last is None or time.time() - _last.at > LAUNCH_VALID_SECONDS:
+        return done
     if mode == "close" and close_launched():
         done.append("close")
         time.sleep(0.6)                                  # let the window go away before taking the focus back
@@ -471,11 +524,22 @@ def open_external(url: str) -> str:
     could be started."""
     if not url.lower().startswith(("https://", "http://")):
         raise ValueError("Only http(s) links can be opened")
-    global _last
+    with _open_lock:                           # one click = one browser window, even if the tap fires twice
+        return _open_locked(url)
+
+
+def _open_locked(url: str) -> str:
+    global _last, _last_open
+    now = time.time()
+    if _last_open and _last_open[0] == url and now - _last_open[1] < DEBOUNCE_SECONDS:
+        log.info("Ignored a repeated open of the same page (%.1fs after the first)", now - _last_open[1])
+        _activate_async(_last_open[2])          # just raise the window that is already opening
+        return _last_open[2]
     argv, name = browser_command(url)
     prev = _last
     running = browser_running(name)             # True / False / None (cannot tell)
-    ours = (running is False) or bool(prev and prev.we_started and prev.name == name and running)
+    ours = (running is False) or bool(running and ((prev and prev.we_started and prev.name == name)
+                                                   or _owned_alive(name)))
     proc = None
     try:
         proc = subprocess.Popen(argv, env=_env(name), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -489,6 +553,8 @@ def open_external(url: str) -> str:
         name = "xdg-open"
         ours = False
     _last = Launch(name, ours and name in WINDOW_CLASSES, proc)
+    _last_open = (url, time.time(), name)
+    _remember_launch(_last)
     log.info("Opened %s with %s (started by DeckNxMods: %s)", url.split("?")[0], name, _last.we_started)
     _activate_async(name)                       # an already running browser only adds a tab: raise its window
     return name

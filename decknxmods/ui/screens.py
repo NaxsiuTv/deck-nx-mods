@@ -339,10 +339,10 @@ class HomeScreen(Screen):
     def _draw_game(self, surf, r, g: GameProfile, focused) -> None:
         gfx.card(surf, r, focused, 14)
         img_r = pygame.Rect(r.x + 1, r.y + 1, r.w - 2, int((r.w - 2) * 215 / 460))
-        src = steam.local_header_image(g.steam_appid) if g.steam_appid else None
-        if not src and g.steam_appid:
-            src = steam.header_image_url(g.steam_appid)
+        src = self.app.covers.source(g)            # Steam's cache, else the CDN, else a looked-up cover (new releases)
         img = self.app.images.get(src, img_r.size) if src else None
+        if src and img is None and self.app.images.failed(src):
+            self.app.covers.mark_failed(g)         # e.g. a 2026 release whose header is not on the classic CDN path
         if img:
             gfx.blit(surf, gfx.rounded_image(img, 14), img_r.topleft)
         else:

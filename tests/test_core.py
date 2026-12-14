@@ -2769,10 +2769,10 @@ def test_four_part_release_versions_compare_correctly():
     assert not n("0.5.13", "0.5.13.1") and not n("0.5.13.1", "0.5.13.1") and not n("v0.5.13.0", "0.5.13")
 
 
-def test_version_is_0_5_13_11():
+def test_version_is_0_5_13_12():
     from decknxmods import __version__, updates
-    assert __version__ == "0.5.13.11"
-    assert updates.is_newer_release("v0.5.13.11", "0.5.13.10") and not updates.is_newer_release("0.5.13.10", "0.5.13.11")
+    assert __version__ == "0.5.13.12"
+    assert updates.is_newer_release("v0.5.13.12", "0.5.13.11") and not updates.is_newer_release("0.5.13.11", "0.5.13.12")
 
 
 def _home_for_layout(update: bool, scale: float = 1.0):
@@ -3487,7 +3487,7 @@ def test_running_instance_turns_a_queued_link_into_a_download_with_the_link_key(
                              files=lambda d, i: [{"file_id": 9, "name": "f.zip", "version": "1"}])
     captured = []
     fake = SimpleNamespace(games=[g], settings=SimpleNamespace(api_key="K" * 30), client=client,
-                           wait_captured=captured.append,
+                           wait_captured=lambda g, m=None: captured.append(g),
                            toast=lambda t, *a, **k: toasts.append(t), pending_collection={},
                            downloads=SimpleNamespace(submit=lambda t: submitted.append(t)))
     monkeypatch.setattr(screens, "run_async", lambda app, fn, ok, err=None: ok(fn()))
@@ -3567,7 +3567,7 @@ def test_manual_download_is_offered_for_one_click_install_when_back_in_the_app(m
     focused = [False]
     caught = []
     fake = SimpleNamespace(dl_watch=w, _watch_poll=0.0, pending_manual=[], toast=lambda t, *a, **k: toasts.append(t),
-                           wait_captured=caught.append,
+                           wait_captured=lambda g, m=None: caught.append(g),
                            stack=[SimpleNamespace(overlay=False)],
                            pg=SimpleNamespace(key=SimpleNamespace(get_focused=lambda: focused[0])),
                            downloads=SimpleNamespace(submit=lambda t: submitted.append(t)),
@@ -3723,6 +3723,7 @@ def test_touch_scrolling_flags_for_firefox_and_chromium_browsers(monkeypatch):
     monkeypatch.setattr(browser.subprocess, "Popen", lambda a, **kw: got.update(argv=a, **kw))
     browser.open_external("https://x")
     assert got["env"]["MOZ_USE_XINPUT2"] == "1"
+    monkeypatch.setattr(browser, "is_wayland", lambda *a, **k: False)
     # every Chromium based browser gets --touch-events=enabled, flatpak (after the app id) and system binary
     for app_id in ("com.google.Chrome", "com.brave.Browser", "com.microsoft.Edge"):
         monkeypatch.setattr(browser, "flatpak_installed", lambda a, want=app_id: a == want)
@@ -3801,10 +3802,12 @@ def test_waiting_screen_shows_the_three_steps_and_both_buttons(monkeypatch):
         scr.render(pygame.Surface((int(1280 * sc), int(800 * sc))), 0.0)
     gfx.set_scale(1.0)
     text = " ".join(seen)
-    for must in ("Waiting for Browser Download", "Step 1", "Step 2", "Step 3", "Mod Manager Download -> Slow Download",
-                 "swipe the screen with your finger to scroll", "DeckNxMods will catch the download automatically",
-                 "Press the STEAM button and switch back to DeckNxMods to see progress", "Cool Mod"):
+    for must in ("Waiting for Browser Download", "Scroll page", "Use Right Joystick (Up/Down) or Right Trackpad",
+                 "Click / Select", "Tap screen with finger or press R2", "Download",
+                 "Tap Mod Manager Download (or Manual Download) -> Slow Download - browser will close automatically "
+                 "once download starts.", "Cool Mod"):
         assert must in text.replace("  ", " "), must
+    assert "swipe" not in text and "Step 1" not in text                    # the old finger-scroll advice is gone
     assert "Bring Browser to Front" in labels and "Cancel / Back" in labels
     # controller: A on the first button reopens / raises the browser, then B or the second button cancels
     scr.handle_action(inp.A)
@@ -3846,7 +3849,7 @@ def test_waiting_screen_closes_and_shows_downloads_when_a_download_is_caught(mon
     home, gs, detail = SimpleNamespace(on_resume=lambda: None), FakeGame(g), SimpleNamespace(on_resume=lambda: None)
     fake = SimpleNamespace(wait_screen=scr, wait_source=None, stack=[home, gs, detail, scr],
                            inputs=SimpleNamespace(reset=lambda: None),
-                           after_browser_download=lambda: None)
+                           after_browser_download=lambda name="": None)
     appmod.App.wait_captured(fake, g)
     assert fake.stack == [home, gs] and gs.tab == "local" and gs.resumed == 1 and fake.wait_screen is None
     appmod.App.wait_captured(fake, g)                                     # nothing waiting any more: harmless
@@ -3936,7 +3939,7 @@ def test_app_applies_the_setting_in_the_background_only_for_a_browser_it_opened(
     from types import SimpleNamespace
     from decknxmods import app as appmod, browser
     seen = []
-    monkeypatch.setattr(browser, "after_download", lambda mode, win: seen.append((mode, win)) or ["x"])
+    monkeypatch.setattr(browser, "after_download", lambda mode, win, notice="": seen.append((mode, win, notice)) or ["x"])
 
     class Inline:
         def __init__(self, target, args=(), daemon=None):
@@ -3954,12 +3957,13 @@ def test_app_applies_the_setting_in_the_background_only_for_a_browser_it_opened(
         _launch(browser)
         seen.clear()
         appmod.App.after_browser_download(fake(mode))
-        assert seen == [(mode, 777)], mode
+        assert seen == [(mode, 777, "Download started")], mode
     seen.clear()
     _launch(browser)
-    appmod.App.after_browser_download(fake("stay"))
-    assert seen == []                                                       # stay: not even started
+    appmod.App.after_browser_download(fake("stay"), "Cool Mod")
+    assert seen == [("stay", 777, "Download started: Cool Mod")]            # stay: only the notification, no window moves
     browser._last = None
+    seen.clear()
     appmod.App.after_browser_download(fake("close"))
     assert seen == []                                                       # no browser of ours: nothing to do
 
@@ -3970,11 +3974,11 @@ def test_all_three_modes_fire_when_a_download_is_caught(monkeypatch):
     from types import SimpleNamespace
     from decknxmods import app as appmod
     src = inspect.getsource(appmod.App.wait_captured)
-    assert src.index("self.after_browser_download()") < src.index("ws, self.wait_screen")
+    assert src.index("self.after_browser_download(") < src.index("ws, self.wait_screen")
     assert inspect.getsource(appmod.App).count("self.wait_captured(") == 2     # nxm:// and ~/Downloads
     for mode in ("close", "focus", "stay"):
         fake = SimpleNamespace(wait_screen=None, wait_source=None, stack=[],
-                               after_browser_download=lambda m=mode: hits.append(m))
+                               after_browser_download=lambda name="", m=mode: hits.append(m))
         hits = []
         appmod.App.wait_captured(fake, object())
         assert hits == [mode]
@@ -4033,16 +4037,20 @@ def test_opening_a_page_remembers_whether_the_browser_was_ours(monkeypatch):
     monkeypatch.setattr(browser, "window_exists", lambda name: state["running"])
     monkeypatch.setattr(browser, "process_running", lambda name, *a: None)        # never the real /proc of the machine
     browser._last = None
+    browser._last_open = None
     browser.open_external("https://x")                                       # nothing was running: ours
     assert browser.last_launch().we_started is True and browser.last_launch().proc == "PROC"
     state["running"] = True
+    browser._last_open = None
     browser.open_external("https://x")                                       # still the browser WE started: stays ours
     assert browser.last_launch().we_started is True
     browser._last = None
+    browser._last_open = None
     browser.open_external("https://x")                                       # the user's own, already open browser
     assert browser.last_launch().we_started is False
     state["running"] = None                                                  # cannot tell: be careful, never close
     browser._last = None
+    browser._last_open = None
     browser.open_external("https://x")
     assert browser.last_launch().we_started is False
     browser._last = None
@@ -4219,7 +4227,7 @@ def _collection_stack(monkeypatch):
     wait = SimpleNamespace(mod={"mod_id": 5, "name": "Cool Mod"}, on_resume=lambda: resumed.append("wait"))
     toasts = []
     app = SimpleNamespace(wait_screen=wait, wait_source=None, stack=[home, gs, coll, detail, wait],
-                          inputs=SimpleNamespace(reset=lambda: None), after_browser_download=lambda: None,
+                          inputs=SimpleNamespace(reset=lambda: None), after_browser_download=lambda name="": None,
                           toast=lambda *a, **k: toasts.append(a), settings=SimpleNamespace(nexus_premium=False),
                           open_external=lambda u: True, watch_manual_downloads=lambda g, m: None,
                           push=lambda s: app.stack.append(s))
@@ -4256,11 +4264,15 @@ def test_collection_opens_mod_pages_with_their_source(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _no_real_release_page(monkeypatch):
+def _no_real_release_page(monkeypatch, tmp_path_factory):
     """Tests never talk to github.com: the web "latest release" probe answers 404 (= inconclusive) unless a test
     installs its own fake."""
     import requests
+    from decknxmods import browser, config
     monkeypatch.setattr(requests, "head", lambda *a, **k: _Redirect("", 404))
+    monkeypatch.setattr(config, "CACHE_DIR", str(tmp_path_factory.mktemp("cache")))   # browser / cover state files
+    monkeypatch.setattr(browser, "_last_open", None)
+    monkeypatch.setattr(browser, "_last", None)
 
 
 # ---- update check through the github.com redirect (no API rate limit)
@@ -4365,3 +4377,323 @@ def test_update_check_errors_and_web_assets_are_downloadable(monkeypatch):
         assert "Authorization" not in sent["h"] and "Accept" not in sent["h"]               # public URL: no token sent
         updates.download_app_asset(asset, "SECRET", directory=d)
         assert "Authorization" not in sent["h"]
+
+
+# ------------------------------------------------------------------ v0.5.13.12
+def test_one_click_never_opens_two_browser_windows(monkeypatch):
+    import threading
+    from decknxmods import browser
+    started = []
+    monkeypatch.setattr(browser.subprocess, "Popen", lambda argv, **kw: started.append(argv) or type("P", (), {"pid": 4242})())
+    monkeypatch.setattr(browser, "_activate_async", lambda n: None)
+    monkeypatch.setattr(browser.shutil, "which", _fake_which({"firefox"}))
+    monkeypatch.setattr(browser, "flatpak_installed", lambda a: False)
+    monkeypatch.setattr(browser, "browser_running", lambda n: False)
+    url = "https://www.nexusmods.com/witcher3/mods/1?tab=files"
+    assert browser.open_external(url) == "firefox" and browser.open_external(url) == "firefox"   # tap + A fired together
+    assert len(started) == 1
+    assert browser.last_launch().we_started is True                                              # still ours after the repeat
+    # two threads at the same time: still one window
+    browser._last_open = None
+    started.clear()
+    ts = [threading.Thread(target=browser.open_external, args=(url,)) for _ in range(4)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert len(started) == 1
+    # another page, or the same page after the debounce time, opens normally
+    browser.open_external(url + "&x=1")
+    assert len(started) == 2
+    t0 = browser._last_open[1]
+    monkeypatch.setattr(browser.time, "time", lambda: t0 + browser.DEBOUNCE_SECONDS + 1)
+    browser.open_external(url + "&x=1")
+    assert len(started) == 3
+    assert browser.DEBOUNCE_SECONDS >= 3
+
+
+def test_a_browser_we_started_earlier_is_still_ours_after_a_failed_close_or_restart(tmp_path, monkeypatch):
+    from decknxmods import browser
+    monkeypatch.setattr(browser.subprocess, "Popen", lambda argv, **kw: type("P", (), {"pid": 777})())
+    monkeypatch.setattr(browser, "_activate_async", lambda n: None)
+    monkeypatch.setattr(browser.shutil, "which", _fake_which({"firefox"}))
+    monkeypatch.setattr(browser, "flatpak_installed", lambda a: False)
+    monkeypatch.setattr(browser, "browser_running", lambda n: False)
+    browser.open_external("https://a")
+    assert browser.last_launch().we_started and os.path.isfile(browser._state_path())          # persisted with the pid
+    proc_dir = tmp_path / "proc"
+    (proc_dir / "777").mkdir(parents=True)
+    assert browser._owned_alive("firefox", str(proc_dir)) is True
+    assert browser._owned_alive("com.google.Chrome", str(proc_dir)) is False
+    assert browser._owned_alive("firefox", str(tmp_path / "other")) is False                   # that process is gone
+    # app restarted (no in-memory launch), the old Firefox of ours still runs: the next page is still ours
+    browser._last, browser._last_open = None, None
+    monkeypatch.setattr(browser, "browser_running", lambda n: True)
+    monkeypatch.setattr(browser, "_owned_alive", lambda n, *a: True)
+    browser.open_external("https://b")
+    assert browser.last_launch().we_started is True
+    monkeypatch.setattr(browser, "_owned_alive", lambda n, *a: False)                          # a browser the user opened
+    browser._last, browser._last_open = None, None
+    browser.open_external("https://c")
+    assert browser.last_launch().we_started is False
+    # a successful close forgets it, a failed one keeps it
+    browser._last = browser.Launch("firefox", True, type("P", (), {"pid": 5, "poll": lambda s: 0})())
+    browser._remember_launch(browser._last)
+    assert os.path.isfile(browser._state_path())
+    class R:
+        returncode = 0
+    assert browser.close_launched(run=lambda *a, **k: R(), which=lambda n: "/x/" + n, x11=lambda *a: False,
+                                  sleep=lambda s: None) is True
+    assert browser.last_launch() is None and not os.path.exists(browser._state_path())
+    browser._last = browser.Launch("firefox", True, type("P", (), {"pid": 5, "poll": lambda s: None,
+                                                                    "terminate": lambda s: None, "kill": lambda s: None})())
+    class Bad:
+        returncode = 1
+    assert browser.close_launched(run=lambda *a, **k: Bad(), which=lambda n: "/x/" + n, x11=lambda *a: False,
+                                  sleep=lambda s: None) is True                                # killed the process
+    browser._last = browser.Launch("firefox", True, None)
+    assert browser.close_launched(run=lambda *a, **k: Bad(), which=lambda n: None, x11=lambda *a: False,
+                                  sleep=lambda s: None) is False
+    assert browser.last_launch() is not None                                                   # still ours: retried later
+
+
+def test_notify_send_is_used_when_available():
+    from decknxmods import browser
+    sent = []
+    popen = lambda argv, **kw: sent.append(argv)
+    assert browser.notify("Download started: Cool\nMod", which=lambda n: "/usr/bin/" + n, popen=popen) is True
+    assert sent == [["notify-send", "DeckNxMods", "Download started: Cool Mod"]]
+    assert browser.notify("x", which=lambda n: None, popen=popen) is False and len(sent) == 1
+    def boom(*a, **k):
+        raise OSError("no")
+    assert browser.notify("x", which=lambda n: "/x", popen=boom) is False
+    # after_download: the notification goes out first and even in "stay" mode (no windows are touched)
+    calls = []
+    import pytest as _pt
+    mp = _pt.MonkeyPatch()
+    mp.setattr(browser, "notify", lambda body, *a, **k: calls.append(("notify", body)) or True)
+    mp.setattr(browser, "close_launched", lambda *a, **k: calls.append("close") or True)
+    mp.setattr(browser, "raise_window", lambda w, *a, **k: calls.append(("focus", w)) or True)
+    mp.setattr(browser.time, "sleep", lambda s: None)
+    try:
+        browser._last = browser.Launch("org.mozilla.firefox", True)
+        assert browser.after_download("stay", 9, "Download started: M") == ["notify"] and calls == [("notify", "Download started: M")]
+        calls.clear()
+        assert browser.after_download("close", 9, "Download started: M") == ["notify", "close", "focus"]
+        assert calls == [("notify", "Download started: M"), "close", ("focus", 9)]
+    finally:
+        mp.undo()
+        browser._last = None
+
+
+def _capture_app(monkeypatch, mode):
+    """A tiny stand-in App wired with the REAL capture methods, to follow nxm:// and ~/Downloads end to end."""
+    from types import SimpleNamespace
+    from decknxmods import app as appmod, browser
+    from decknxmods.ui import screens
+    done = []
+    monkeypatch.setattr(browser, "after_download", lambda m, win, notice="": done.append((m, win, notice)) or ["close"])
+
+    class Inline:
+        def __init__(self, target, args=(), daemon=None):
+            self.target, self.args = target, args
+
+        def start(self):
+            self.target(*self.args)
+    monkeypatch.setattr(appmod.threading, "Thread", Inline)
+    monkeypatch.setattr(screens, "run_async", lambda app, fn, ok, err=None: ok(fn()))
+    g = SimpleNamespace(id="w3", nexus_domain="witcher3", name="W3")
+    wait = SimpleNamespace(mod={"mod_id": 5, "name": "Cool Mod"})
+    app = SimpleNamespace(
+        games=[g], settings=SimpleNamespace(api_key="K" * 30, after_browser=mode), wait_screen=wait, wait_source=None,
+        stack=[], pg=SimpleNamespace(display=SimpleNamespace(get_wm_info=lambda: {"window": 31337}),
+                                     key=SimpleNamespace(get_focused=lambda: False)),
+        client=SimpleNamespace(mod=lambda d, i, quiet=False: {"name": "Cool Mod"},
+                               files=lambda d, i: [{"file_id": 9, "name": "f.zip", "version": "1"}]),
+        toast=lambda *a, **k: None, pending_collection={}, downloads=SimpleNamespace(submit=lambda t: None),
+        _after_browser_work=appmod.App._after_browser_work, pending_manual=[], _watch_poll=0.0, offer_install=lambda *a: None)
+    app.after_browser_download = lambda name="": appmod.App.after_browser_download(app, name)
+    app.wait_captured = lambda game, mod=None: appmod.App.wait_captured(app, game, mod)
+    return appmod, app, g, done
+
+
+def test_close_browser_fires_when_the_nxm_link_arrives_through_the_queue(monkeypatch):
+    from decknxmods import browser, nxm
+    appmod, app, g, done = _capture_app(monkeypatch, "close")
+    browser._last = browser.Launch("org.mozilla.firefox", True)
+    appmod.App.handle_nxm(app, "nxm://witcher3/mods/5/files/9?key=abcDEF&expires=1700000000&user_id=1")
+    assert done == [("close", 31337, "Download started: Cool Mod")]                 # closes + restores DeckNxMods
+    # the real IPC queue: a link written by the hand-off process is delivered by drain() and reaches handle_nxm
+    import inspect
+    assert "nxm.drain()" in inspect.getsource(appmod.App.run) and "self.handle_nxm(url)" in inspect.getsource(appmod.App.run)
+    browser._last = None
+
+
+def test_close_browser_fires_when_a_file_shows_up_in_downloads(monkeypatch, tmp_path):
+    from decknxmods import browser, dlwatch
+    appmod, app, g, done = _capture_app(monkeypatch, "close")
+    dl = tmp_path / "Downloads"
+    dl.mkdir()
+    clock = [1000.0]
+    app.dl_watch = dlwatch.DownloadWatcher(str(dl), str(tmp_path / "dest"), g, {"mod_id": 5, "name": "Cool Mod"}, 600,
+                                           now=lambda: clock[0])
+    (dl / "cool.zip").write_bytes(b"z" * 50)
+    os.utime(dl / "cool.zip", (900, 900))
+    app.stack = [__import__("types").SimpleNamespace(overlay=False)]
+    browser._last = browser.Launch("org.mozilla.firefox", True)
+    appmod.App._poll_manual_downloads(app, 3.0)
+    clock[0] += 5
+    appmod.App._poll_manual_downloads(app, 3.0)                                      # Manual Download completed
+    assert done == [("close", 31337, "Download started: Cool Mod")]
+    browser._last = None
+
+
+def test_nothing_is_closed_for_a_browser_the_app_did_not_open(monkeypatch):
+    from decknxmods import browser
+    appmod, app, g, done = _capture_app(monkeypatch, "close")
+    browser._last = None
+    appmod.App.handle_nxm(app, "nxm://witcher3/mods/5/files/9?key=abcDEF&expires=1700000000&user_id=1")
+    assert done == []
+    app.settings.after_browser = "stay"
+    app.wait_screen = type("W", (), {"mod": {"mod_id": 5, "name": "Cool Mod"}})()
+    browser._last = browser.Launch("org.mozilla.firefox", True)
+    appmod.App.handle_nxm(app, "nxm://witcher3/mods/5/files/9?key=abcDEF&expires=1700000000&user_id=1")
+    assert done == [("stay", 31337, "Download started: Cool Mod")]                   # notification only
+    browser._last = None
+
+
+def test_collection_get_uses_the_full_browser_and_returns_to_the_collection(monkeypatch):
+    from types import SimpleNamespace
+    from decknxmods.ui.collection import CollectionScreen
+    scr = CollectionScreen.__new__(CollectionScreen)
+    scr.game, scr.domain = SimpleNamespace(id="w3", nexus_domain="witcher3"), "witcher3"
+    scr.col = {"slug": "abc", "mods": [{"mod_id": 5, "file_id": 9, "name": "Cool Mod", "thumbnail": "t"}]}
+    opened, files, steam_overlay = [], [], []
+    app = SimpleNamespace(settings=SimpleNamespace(nexus_premium=False), pending_collection={},
+                          open_url=lambda u: steam_overlay.append(u),
+                          open_mod_files_page=lambda g, m, source=None: files.append((g, m, source)))
+    scr.app = app
+    scr.get_mod(0)
+    assert steam_overlay == []                                                       # never Steam's overlay browser
+    assert len(files) == 1 and files[0][1]["mod_id"] == 5 and files[0][2] is scr    # same path as ModDetailScreen
+    assert app.pending_collection[("w3", 5, 9)][0] == "abc"                          # the nxm:// download joins the collection
+    # the page the browser gets is exactly the one ModDetailScreen uses
+    from decknxmods import app as appmod
+    started, pushed = [], []
+    fake = SimpleNamespace(open_external=lambda u: started.append(u) or True, wait_screen=None, stack=[], wait_source=None,
+                           watch_manual_downloads=lambda g, m: None, push=pushed.append)
+    appmod.App.open_mod_files_page(fake, scr.game, files[0][1], source=scr)
+    assert started == ["https://www.nexusmods.com/witcher3/mods/5?tab=files"]
+    assert fake.wait_source is scr and type(pushed[0]).__name__ == "BrowserWaitScreen"
+    toasts = []
+    fake2 = SimpleNamespace(wait_screen=pushed[0], wait_source=scr, stack=[SimpleNamespace(on_resume=lambda: None), scr, pushed[0]],
+                            inputs=SimpleNamespace(reset=lambda: None), after_browser_download=lambda name="": None,
+                            toast=lambda *a, **k: toasts.append(a))
+    scr.on_resume = lambda: None
+    appmod.App.wait_captured(fake2, scr.game)
+    assert fake2.stack[-1] is scr and toasts and "Cool Mod" in toasts[0][0]
+
+
+# ---- game covers
+SEARCH_ITEMS = [{"type": "app", "name": "Resident Evil Requiem Deluxe Edition Soundtrack", "id": 111},
+                {"type": "app", "name": "Resident Evil Requiem", "id": 3764200,
+                 "tiny_image": "https://cdn.example/capsule_231x87.jpg"},
+                {"type": "app", "name": "Resident Evil 4", "id": 222}]
+JPEG = b"\xff\xd8\xff\xe0" + b"0" * 64
+
+
+class _Web:
+    def __init__(self, routes):
+        self.routes, self.calls = routes, []
+
+    def __call__(self, url, params=None, **kw):
+        self.calls.append((url, params))
+        for key, val in self.routes.items():
+            if key in url:
+                if callable(val):
+                    val = val(url, params)
+                return val
+        return type("R", (), {"status_code": 404, "content": b"", "json": lambda self: {}})()
+
+
+def _resp(status=200, content=b"", data=None):
+    return type("R", (), {"status_code": status, "content": content, "json": lambda self: data or {}})()
+
+
+def test_cover_search_picks_the_game_itself_and_never_an_unrelated_result():
+    from decknxmods import covers
+    assert covers.pick_result("Resident Evil Requiem", SEARCH_ITEMS)["id"] == 3764200
+    assert covers.pick_result("resident evil: requiem", SEARCH_ITEMS)["id"] == 3764200
+    assert covers.pick_result("Resident Evil Requiem - Deluxe", SEARCH_ITEMS)["id"] == 3764200
+    assert covers.pick_result("Totally Different Game", SEARCH_ITEMS) is None
+    assert covers.pick_result("", SEARCH_ITEMS) is None
+
+
+def test_missing_cover_is_fetched_from_the_steam_store_and_cached(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from decknxmods import covers, steam
+    monkeypatch.setattr(steam, "local_header_image", lambda appid: None)                   # no librarycache entry
+    web = _Web({
+        "storesearch": lambda u, p: _resp(200, data={"items": SEARCH_ITEMS}),
+        "appdetails": lambda u, p: _resp(200, data={"3764200": {"data": {"header_image": "https://cdn.example/hash/header_abc.jpg"}}}),
+        "hash/header_abc.jpg": _resp(200, JPEG),
+    })
+    game = SimpleNamespace(id="residentevilrequiem", name="Resident Evil Requiem", steam_appid="")
+    r = covers.CoverResolver(getter=web, spawn=lambda fn: fn())
+    assert r.source(game) is None                                                           # lookup ran (inline here)
+    path = covers.cover_path("residentevilrequiem")
+    assert open(path, "rb").read() == JPEG and path.startswith(str(tmp_path)) or path.startswith(covers.covers_dir())
+    storesearch = next(c for c in web.calls if "storesearch" in c[0])
+    assert storesearch[1] == {"term": "Resident Evil Requiem", "l": "english", "cc": "US"}
+    assert r.source(game) == path                                                           # next frame: the saved file
+    n = len(web.calls)
+    r.source(game)
+    assert len(web.calls) == n                                                              # cached: no more requests
+
+
+def test_cover_falls_back_to_library_art_and_other_images(monkeypatch):
+    from decknxmods import covers
+    # only the 600x900 poster exists on the CDN; header.jpg is a 404 (typical for a brand new release)
+    web = _Web({"library_600x900.jpg": _resp(200, JPEG)})
+    found = covers.find_cover("X", appid="123", get=web)
+    assert found and found[0].endswith("/123/library_600x900.jpg") and found[1] == JPEG
+    # nothing on the CDN: the store's tiny_image from the search is the last resort
+    web = _Web({"storesearch": lambda u, p: _resp(200, data={"items": SEARCH_ITEMS}),
+                "capsule_231x87": _resp(200, JPEG)})
+    found = covers.find_cover("Resident Evil Requiem", get=web)
+    assert found and found[0] == "https://cdn.example/capsule_231x87.jpg"
+    # HTML error pages and giant files are never saved as a cover
+    assert covers._download("https://x", get=lambda *a, **k: _resp(200, b"<html>nope</html>")) is None
+    assert covers.find_cover("Nope", get=_Web({"storesearch": lambda u, p: _resp(200, data={"items": []})})) is None
+
+
+def test_failed_cdn_header_triggers_the_lookup_and_failures_are_retried_later(monkeypatch):
+    from types import SimpleNamespace
+    from decknxmods import covers, steam
+    monkeypatch.setattr(steam, "local_header_image", lambda appid: None)
+    spawned = []
+    web = _Web({})
+    r = covers.CoverResolver(getter=web, spawn=lambda fn: spawned.append(fn))
+    game = SimpleNamespace(id="g1", name="Brand New Game", steam_appid="999")
+    assert r.source(game) == steam.header_image_url("999")                                  # first the normal CDN header
+    assert spawned == []
+    r.mark_failed(game)                                                                     # ... which did not load
+    assert len(spawned) == 1 and r.source(game) is None
+    r.mark_failed(game)
+    assert len(spawned) == 1                                                                # one lookup at a time
+    spawned[0]()                                                                            # nothing found anywhere
+    assert r.lookup(game) is False                                                          # not retried straight away
+    r._failed_at["g1"] -= covers.RETRY_AFTER + 1
+    assert r.lookup(game) is True
+
+
+def test_home_card_asks_for_a_fallback_cover_when_the_picture_does_not_load():
+    import inspect
+    from decknxmods.ui import gfx, screens
+    src = inspect.getsource(screens.HomeScreen._draw_game) if hasattr(screens, "HomeScreen") else ""
+    if not src:
+        cls = next(c for c in vars(screens).values() if isinstance(c, type) and hasattr(c, "_draw_game"))
+        src = inspect.getsource(cls._draw_game)
+    assert "self.app.covers.source(g)" in src and "self.app.images.failed(src)" in src and "mark_failed(g)" in src
+    cache = gfx.ImageCache.__new__(gfx.ImageCache)
+    import threading
+    cache._lock, cache._raw = threading.Lock(), {"bad.jpg": None, "ok.jpg": object()}
+    assert cache.failed("bad.jpg") is True and cache.failed("ok.jpg") is False and cache.failed("new.jpg") is False

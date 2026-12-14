@@ -589,6 +589,11 @@ class ImageCache:
     def clear_scaled(self) -> None:
         self._scaled.clear()
 
+    def failed(self, src: str) -> bool:
+        """The source was tried and could not be loaded (missing file, 404, not an image)."""
+        with self._lock:
+            return src in self._raw and self._raw[src] is None
+
     def is_loading(self, src: str) -> bool:
         with self._lock:
             return src in self._pending

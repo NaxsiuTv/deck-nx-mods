@@ -3,6 +3,24 @@
 All notable changes to DeckNxMods, newest first. Download releases from the
 [Releases](https://github.com/NaxsiuTv/deck-nx-mods/releases) page.
 
+## New in 0.5.13.12
+
+- **Collections use the full browser too** - *Get* on a collection mod (Free account) no longer opens Steam's overlay
+  browser (which fails on downloads). It uses the same external browser, the same "Waiting for Browser Download"
+  screen and the same return-to-the-collection as a mod page.
+- **One tap, one browser window** - opening the same page again within 5 seconds (touch + controller firing together)
+  is ignored; the browser is only raised.
+- **"Close browser" works on both paths** - when the `nxm://` link arrives through the hand-off queue and when a file
+  shows up in `~/Downloads`. A desktop notification (`notify-send "DeckNxMods" "Download started: <mod>"`) goes out
+  first, then the browser DeckNxMods started is closed (polite close, then `flatpak kill` / SIGTERM / SIGKILL) and
+  the app comes back to the front. A browser that survived a failed close, or an app restart, is still recognised as
+  ours; one you opened yourself is never touched.
+- **Controls legend on the waiting screen** - Scroll page: Right Joystick (Up/Down) or Right Trackpad; Click / Select:
+  tap the screen or press R2; Download: Mod Manager Download (or Manual Download) -> Slow Download.
+- **Covers for new releases** - a game without Steam library art (e.g. *Resident Evil Requiem*) or whose header is not on
+  the classic CDN path gets its official cover from the public Steam Store (search by name, `appdetails` header,
+  `library_600x900.jpg` / capsule), saved in the app cache and reused.
+
 ## New in 0.5.13.11
 
 - **Real finger scrolling in Gaming Mode** - under Gamescope, X11 / XWayland windows only get emulated mouse clicks.

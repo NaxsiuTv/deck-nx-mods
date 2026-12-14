@@ -10,7 +10,7 @@ import threading
 import time
 import traceback
 
-from . import APP_NAME, __version__, browser, config, dlwatch, log, nxm, report
+from . import APP_NAME, __version__, browser, config, covers, dlwatch, log, nxm, report
 
 
 STARTUP_UPDATE_TIMEOUT = 6      # seconds: the launch-time release check gives up quickly and stays silent
@@ -50,6 +50,7 @@ class App:
         self.client = NexusClient(self.settings.api_key)
         self.mods = ModManager(self.settings)
         self.images = gfx.ImageCache(lambda: self.client.session)
+        self.covers = covers.CoverResolver()            # fallback pictures for games Steam has no art for
         self.layout()
         self.inputs = InputMapper()
         self.games = []
@@ -417,41 +418,46 @@ class App:
         self.toast(f"Opening in browser ({name.split('.')[-1]})...", "info")
         return True
 
-    def open_mod_files_page(self, game, mod: dict) -> None:
-        """Free accounts: the Files tab of the mod in the browser, and watch ~/Downloads for a manual download."""
+    def open_mod_files_page(self, game, mod: dict, source=None) -> None:
+        """Free accounts: the Files tab of the mod in the browser (never Steam's overlay browser), and watch
+        ~/Downloads for a manual download. ``source``: the collection screen to return to afterwards."""
         from .ui.extra import BrowserWaitScreen
         url = f"https://www.nexusmods.com/{game.nexus_domain}/mods/{mod['mod_id']}?tab=files"
-        self.wait_source = next((s.source_collection_screen for s in reversed(self.stack)
-                                 if hasattr(s, "source_collection_screen")), None)   # mod page opened from a collection
+        self.wait_source = source or next((s.source_collection_screen for s in reversed(self.stack)
+                                           if getattr(s, "source_collection_screen", None) is not None), None)
         if self.open_external(url):
             self.watch_manual_downloads(game, mod)
             if self.wait_screen is None or self.wait_screen not in self.stack:
                 self.wait_screen = BrowserWaitScreen(self, game, mod, url)
                 self.push(self.wait_screen)
 
-    def after_browser_download(self) -> None:
-        """Apply the "After browser download" setting (close the browser / switch to the app / stay) - in the
-        background, and only when DeckNxMods itself opened a browser for this download."""
+    def after_browser_download(self, name: str = "") -> None:
+        """A browser download was caught (nxm:// link or a file in ~/Downloads): send a desktop notification and apply
+        the "After browser download" setting (close the browser / switch to the app / stay) - in the background, and
+        only when DeckNxMods itself opened the browser for this download."""
         mode = getattr(self.settings, "after_browser", "close")
         launch = browser.last_launch()
-        if mode == "stay" or launch is None or time.time() - launch.at > browser.LAUNCH_VALID_SECONDS:
+        fresh = launch is not None and time.time() - launch.at <= browser.LAUNCH_VALID_SECONDS
+        notice = (f"Download started: {name}" if name else "Download started") if fresh else ""
+        if not fresh or (mode == "stay" and not notice):
             return
         try:
             win = self.pg.display.get_wm_info().get("window")
         except Exception:  # noqa: BLE001
             win = None
-        threading.Thread(target=self._after_browser_work, args=(mode, win), daemon=True).start()
+        threading.Thread(target=self._after_browser_work, args=(mode, win, notice), daemon=True).start()
 
     @staticmethod
-    def _after_browser_work(mode: str, win) -> None:
+    def _after_browser_work(mode: str, win, notice: str = "") -> None:
         try:
-            log.info("After browser download (%s): %s", mode, browser.after_download(mode, win))
+            log.info("After browser download (%s): %s", mode, browser.after_download(mode, win, notice))
         except Exception as e:  # noqa: BLE001 - window juggling must never break a download
             log.warning("After browser download failed: %s", e)
 
-    def wait_captured(self, game) -> None:
+    def wait_captured(self, game, mod: dict | None = None) -> None:
         """The nxm:// link or a manual download arrived: close the waiting screen and show the Downloads tab."""
-        self.after_browser_download()
+        shown = mod or getattr(self.wait_screen, "mod", None) or {}
+        self.after_browser_download(shown.get("name") or "")
         ws, self.wait_screen = self.wait_screen, None
         source, self.wait_source = self.wait_source, None
         if ws is None or ws not in self.stack:
@@ -491,7 +497,7 @@ class App:
             for path in w.poll():
                 log.info("Manual download detected and moved: %s", os.path.basename(path))
                 self.pending_manual.append((w.game, w.mod, path))
-                self.wait_captured(w.game)
+                self.wait_captured(w.game, w.mod)
                 self.toast(f"Downloaded: {os.path.basename(path)} - return to DeckNxMods to install it", "ok", 6)
             if w.expired:
                 self.dl_watch = None

@@ -376,7 +376,11 @@ class CollectionScreen(Screen):
     def get_mod(self, k: int) -> None:
         m = self.col["mods"][k]
         self.app.pending_collection[(self.game.id, m["mod_id"], m["file_id"])] = (self.col["slug"], m.get("choices"))
-        self.app.open_url(cols.mod_page_url(self.domain, m))
+        if self.app.settings.nexus_premium:
+            self.app.open_url(cols.mod_page_url(self.domain, m))
+        else:                                   # Free: the same full browser + waiting screen as a mod page
+            self.app.open_mod_files_page(self.game, {"mod_id": m["mod_id"], "name": m["name"],
+                                                     "thumbnail": m.get("thumbnail", "")}, source=self)
 
     def _draw_desc(self, surf, inner, card) -> None:
         if self.desc_lines is None:
