@@ -2769,9 +2769,9 @@ def test_four_part_release_versions_compare_correctly():
     assert not n("0.5.13", "0.5.13.1") and not n("0.5.13.1", "0.5.13.1") and not n("v0.5.13.0", "0.5.13")
 
 
-def test_version_is_0_5_13_6():
+def test_version_is_0_5_13_7():
     from decknxmods import __version__
-    assert __version__ == "0.5.13.6"
+    assert __version__ == "0.5.13.7"
 
 
 def _home_for_layout(update: bool, scale: float = 1.0):
@@ -3157,3 +3157,123 @@ def test_changelog_split_from_readme():
     assert "## Support the project" not in readme
     for must in ("Disclaimer:", "## License", "## Trademark & Naming Notice"):
         assert must in readme
+
+
+NASTY = "\u200b"
+
+
+def test_text_helpers_never_raise_on_empty_or_zero_width_strings():
+    import pygame
+    from decknxmods.ui import gfx
+    pygame.font.init()
+    surf = pygame.Surface((400, 200))
+    for t in ("", " ", "   ", NASTY, NASTY * 5, "\r", "\r\n\t", "a" + NASTY + "b", None, "\ufeff\u2060", 0):
+        r = gfx.text(surf, t, (10, 10), 20)
+        gfx.text(surf, t, (10, 40), 20, max_w=50)
+        gfx.text_ink(surf, t, (50, 80), 18, anchor="midleft")
+        gfx.text_size(t, 20)
+        assert isinstance(gfx.wrap(t, 20, 200), list) and r.w >= 0
+    assert gfx.printable("a\u200bb\r\n") == "ab" and gfx.printable(None) == ""
+    assert gfx.wrap("x\r\n\r\n" + NASTY + "\ny", 20, 300) == ["x", "", "", "y"]
+
+
+def test_mod_detail_screen_draws_with_empty_zero_width_and_missing_fields(monkeypatch):
+    """Regression: 'Text has zero width' aborted ModDetailScreen's frame on a real Deck."""
+    from unittest.mock import MagicMock
+    import pygame
+    from decknxmods.ui import gfx, screens
+    pygame.font.init()
+    monkeypatch.setattr(screens, "run_async", lambda *a, **k: None)
+    app = MagicMock()
+    app.client = None
+    app.status_line.return_value = ""
+    app.images.get.return_value = None
+    app.mods.find.return_value = None
+    app.update_available = False
+    app.inputs.text_mode = False
+    g = screens.GameProfile.from_dict({"id": "w3", "name": "W3", "nexus_domain": "witcher3"})
+    mods = [
+        {"mod_id": 1, "name": NASTY, "summary": NASTY * 2, "author": "", "version": NASTY, "uploader": None,
+         "description": "Line1\r\n\r\n" + NASTY + "\n\n   \n" + NASTY + " " + NASTY + "\nText" + NASTY + "here\n\n\n"},
+        {"mod_id": 2},                                                         # nearly everything missing
+        {"mod_id": 3, "name": "Ok", "description": None, "summary": None, "created": "", "updated": ""},
+    ]
+    old = gfx.SCALE
+    try:
+        for sc in (1.0, 1.5):
+            gfx.set_scale(sc)
+            surf = pygame.Surface((int(1280 * sc), int(800 * sc)))
+            for m in mods:
+                scr = screens.ModDetailScreen(app, g, m)
+                scr.loading = scr.files_loading = False
+                scr.files = [{"file_id": 1, "name": NASTY, "version": "", "category": "MAIN", "date": 0,
+                              "primary": True, "size": 0}, {"file_id": 2, "name": "", "version": None,
+                              "category": "OLD_VERSION", "date": 0, "primary": False, "size": 0}]
+                scr._pick_default()
+                for focus in ("gal", "dl", "sel", "page", "desc", "sections"):
+                    scr.focus = focus
+                    scr.render(surf, 0.0)
+    finally:
+        gfx.set_scale(old)
+
+
+def _settings_screen(monkeypatch):
+    from unittest.mock import MagicMock
+    import pygame
+    from decknxmods import config
+    from decknxmods.ui import screens
+    pygame.font.init()
+    monkeypatch.setattr(screens, "run_async", lambda *a, **k: None)
+    app = MagicMock()
+    app.settings = config.Settings()
+    app.status_line.return_value = ""
+    app.update_info, app.update_available, app.update_state = {}, False, ""
+    app.inputs.text_mode = False
+    return screens, screens.SettingsScreen(app), app
+
+
+def test_settings_has_no_github_token_ui_but_still_honours_a_saved_token(monkeypatch):
+    from decknxmods import config
+    screens, scr, app = _settings_screen(monkeypatch)
+    labels = [o["label"] for _, opts in scr.categories() for o in opts]
+    assert not any("GitHub" in lb for lb in labels)
+    assert "Where do I find my key?" in labels and "Update & Restart" in labels
+    assert not any(hasattr(scr, n) for n in ("edit_token", "paste_token", "clear_token"))
+    assert config.Settings().github_token == ""                           # the field still exists for dev use
+    import pathlib
+    readme = (pathlib.Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
+    assert "GitHub Token" not in readme and "private** repository" not in readme
+
+
+def test_api_key_help_says_the_key_is_at_the_bottom_of_the_page(monkeypatch):
+    import pathlib
+    screens, scr, app = _settings_screen(monkeypatch)
+    opt = next(o for _, opts in scr.categories() for o in opts if o["label"] == "Where do I find my key?")
+    assert "very bottom" in opt["desc"] and "scroll" in opt["desc"]
+    root = pathlib.Path(__file__).resolve().parent.parent
+    assert "very\nbottom of that page" in (root / "README.md").read_text(encoding="utf-8").replace("\r", "") or \
+        "very bottom of that page" in (root / "README.md").read_text(encoding="utf-8")
+    sh = (root / "packaging" / "install.sh").read_text(encoding="utf-8")
+    assert "VERY BOTTOM" in sh and "scroll all the way down" in sh
+    assert 'xdg-open "$KEY_URL"' in sh and "https://next.nexusmods.com/settings/api-keys" in sh
+    assert 'DISPLAY:-}${WAYLAND_DISPLAY:-}' in sh                         # only with a graphical session
+    assert sh.index('xdg-open "$KEY_URL"') < sh.index('read -r -p "API key: "')   # opened before the prompt, interactive branch only
+
+
+def test_settings_list_is_clipped_exactly_to_its_area(monkeypatch):
+    import pygame
+    from decknxmods.ui import gfx
+    screens, scr, app = _settings_screen(monkeypatch)
+    clips = []
+    real = gfx.set_clip
+    monkeypatch.setattr(gfx, "set_clip", lambda surf, rect: (clips.append(pygame.Rect(rect) if rect is not None else None),
+                                                             real(surf, rect))[1])
+    surf = pygame.Surface((1280, 800))
+    for cat in range(len(scr.categories())):
+        scr.cat, scr.col, scr.scroll = cat, 1, 40.0
+        scr.render(surf, 0.0)
+    panel = scr.panel
+    list_clips = [c for c in clips if c is not None and c.x >= panel.x and c.w < panel.w]
+    assert list_clips
+    for c in list_clips:
+        assert c.top == panel.y + 66 and c.left == panel.x + 14       # no inflate: nothing climbs over the title

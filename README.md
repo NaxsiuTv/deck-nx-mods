@@ -108,7 +108,8 @@ or wipes them. Mod loaders (SMAPI, REFramework, Mod Engine, script extenders, ..
 
 ## API key
 
-Copy the *Personal API Key* from <https://next.nexusmods.com/settings/api-keys>. In the app: **Settings >
+Copy the *Personal API Key* from <https://next.nexusmods.com/settings/api-keys> - it is the section at the **very
+bottom of that page** (scroll all the way down). The installer opens that page for you. In the app: **Settings >
 Account & API**. Paste it with the **Paste** button, type it with the on-screen keyboard, use Steam's keyboard
 (**Steam + X**), or save it in `~/nexus_apikey.txt` and use **Load**.
 
@@ -186,9 +187,7 @@ Esc (B), F3 (X), F4 (Y), PgUp / PgDn (LB / RB), F10 (MENU), F9 (VIEW).
 
 - FOMOD: steps, groups, flags, file dependencies and conditional installs are supported; installer scripts
   (C# / `.dll`) are ignored.
-- Update checks for DeckNxMods itself need access to the release repository; for a **private** repository put a
-  read-only token in **Settings > Updates & About > GitHub Token**. **Update & Restart** downloads, verifies
-  (SHA-256) and installs the new release in place.
+- **Update & Restart** downloads the new release from GitHub, verifies its SHA-256 and installs it in place.
 - Conflicts are detected by file path; the contents of `.pak` files are not compared.
 - The public Nexus API has no per-mod picture list or bug reports. The gallery shows the mod's main picture plus
   the screenshots embedded in its description, and a mod's **Bugs** tab links to the bug list on nexusmods.com.

@@ -79,7 +79,13 @@ if [[ -z "$API_KEY" && $have_key -eq 1 && $ASK_KEY -eq 0 ]]; then
 elif [[ -z "$API_KEY" && $ASSUME_YES -eq 0 && -t 0 ]]; then
   echo
   echo "Paste your Nexus Mods API key and press Enter."
-  echo "(Get it at https://next.nexusmods.com/settings/api-keys - 'Personal API Key')"
+  KEY_URL="https://next.nexusmods.com/settings/api-keys"
+  echo "Get it at $KEY_URL"
+  echo "  >> The 'Personal API Key' section is at the VERY BOTTOM of that page - scroll all the way down. <<"
+  if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] && command -v xdg-open >/dev/null 2>&1; then
+    (xdg-open "$KEY_URL" >/dev/null 2>&1 &) || true         # best effort: no graphical session = just skip
+    echo "(Opening that page in your browser now.)"
+  fi
   if [[ $have_key -eq 1 ]]; then
     echo "A key is already saved - just press Enter to keep it."
   else

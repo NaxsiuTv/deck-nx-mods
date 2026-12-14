@@ -101,6 +101,30 @@ def font(size: int, bold: bool = False) -> pygame.font.Font:
     return f
 
 
+# Characters that have no width (or draw as a "missing glyph" box) - pygame raises "Text has zero width" for a string
+# made only of them, which used to abort the whole frame. Mod descriptions from Nexus contain them now and then.
+_INVISIBLE = {ord(c): None for c in
+              "\u200b\u200c\u200d\u200e\u200f\u2060\u2061\u2062\u2063\u2064\ufeff\u00ad\u034f\u180e\u202a\u202b\u202c"
+              "\u202d\u202e\u2066\u2067\u2068\u2069\r\n\t\x00\x0b\x0c\ufffc"}
+
+
+def printable(s) -> str:
+    """``s`` without zero-width / control characters (never raises, accepts None and non-str)."""
+    return ("" if s is None else str(s)).translate(_INVISIBLE)
+
+
+def safe_render(f, s, color) -> pygame.Surface:
+    """font.render that cannot fail the frame: empty, whitespace-only and zero-width strings give a blank surface."""
+    clean = printable(s)
+    try:
+        if clean:
+            return f.render(clean, True, color)
+    except pygame.error:
+        pass
+    blank = pygame.Surface((max(1, f.size(clean)[0] if clean else 1), max(1, f.get_height())), pygame.SRCALPHA)
+    return blank
+
+
 class _TextCache:
     def __init__(self, limit: int = 1500):
         self.limit = limit
@@ -112,7 +136,7 @@ class _TextCache:
         if s is not None:
             self.items.move_to_end(key)
             return s
-        s = font(size, bold).render(text, True, color)
+        s = safe_render(font(size, bold), text, color)
         self.items[key] = s
         if len(self.items) > self.limit:
             self.items.popitem(last=False)
@@ -139,11 +163,12 @@ def text(surf, s: str, pos, size: int = 20, color=TEXT, bold: bool = False, anch
 
 
 def text_size(s: str, size: int, bold: bool = False) -> tuple[int, int]:
-    w, h = font(size, bold).size(s)
+    w, h = font(size, bold).size(printable(s))
     return math.ceil(w / SCALE), math.ceil(h / SCALE)
 
 
 def ellipsize(s: str, size: int, max_w: int, bold: bool = False) -> str:
+    s = printable(s)
     f = font(size, bold)
     if _lw(f, s) <= max_w:
         return s
@@ -157,10 +182,16 @@ def ellipsize(s: str, size: int, max_w: int, bold: bool = False) -> str:
     return s[:lo].rstrip() + "..."
 
 
+def printable_keep_newlines(s) -> str:
+    """printable() but keeping line breaks (\\n); \\r is dropped, tabs become spaces."""
+    s = ("" if s is None else str(s)).replace("\r\n", "\n").replace("\r", "\n").replace("\t", "    ")
+    return "\n".join(printable(p) for p in s.split("\n"))
+
+
 def wrap(s: str, size: int, max_w: int, bold: bool = False, max_lines: int | None = None) -> list[str]:
     f = font(size, bold)
     lines: list[str] = []
-    for para in s.split("\n"):
+    for para in printable_keep_newlines(s).split("\n"):
         if not para.strip():
             lines.append("")
             continue
@@ -437,7 +468,7 @@ def glyph_surface(label: str, size: int = 30) -> pygame.Surface:
     ss = GLYPH_SS
     big = pygame.Surface((w * ss, h * ss), pygame.SRCALPHA)
     pygame.draw.rect(big, GLYPH_FILL, big.get_rect(), border_radius=min(w, h) * ss // 2)
-    txt = _font_px(int(round(fsize * SCALE * ss)), True).render(label, True, GLYPH_INK)
+    txt = safe_render(_font_px(int(round(fsize * SCALE * ss)), True), label, GLYPH_INK)
     bb = txt.get_bounding_rect()
     big.blit(txt, (big.get_width() // 2 - bb.centerx, big.get_height() // 2 - bb.centery))
     img = pygame.transform.smoothscale(big, (w, h))

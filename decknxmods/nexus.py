@@ -487,19 +487,22 @@ _YT = re.compile(r"\[youtube\].*?\[/youtube\]", re.I | re.S)
 _EMOJI = re.compile("[\U0001F000-\U0001FAFF\U00002600-\U000027BF\U0000FE0F\U0000200D\U00002B00-\U00002BFF]")
 
 
+_ZERO_WIDTH = re.compile("[\u200b-\u200f\u2060-\u2064\ufeff\u00ad\u202a-\u202e\u2066-\u2069\x00]")
+
+
 def clean_text(text: str) -> str:
-    return _EMOJI.sub("", html.unescape(text or "")).strip()
+    return _ZERO_WIDTH.sub("", _EMOJI.sub("", html.unescape(text or ""))).strip()
 
 
 def strip_markup(text: str) -> str:
     """Turn Nexus BBCode/HTML descriptions into plain readable text."""
     if not text:
         return ""
-    t = text.replace("\r\n", "\n")
+    t = _ZERO_WIDTH.sub("", text).replace("\r\n", "\n").replace("\r", "\n")
     t = _HTML_BR.sub("\n", t)
     t = re.sub(r"\n\s*\n(\s*\n)+", "\n\n", t)
     t = _IMG.sub("", t)
-    t = _YT.sub("[wideo]", t)
+    t = _YT.sub("[video]", t)
     t = _URL.sub(lambda m: m.group(2), t)
     t = re.sub(r"\[\*\]", "- ", t)
     t = _BB_TAG.sub("", t)

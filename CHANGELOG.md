@@ -3,6 +3,18 @@
 All notable changes to DeckNxMods, newest first. Download releases from the
 [Releases](https://github.com/NaxsiuTv/deck-nx-mods/releases) page.
 
+## New in 0.5.13.7
+
+- **Fixed: mod pages closing with "Text has zero width"** - descriptions, names or file names made only of
+  zero-width characters (or stray line breaks) no longer abort the frame. All text drawing is now safe against empty,
+  whitespace-only and zero-width strings, and such characters are stripped from Nexus descriptions.
+- **Settings > Updates & About** - the scrolling list is clipped exactly under the section title.
+- **GitHub Token removed from the UI** - the repository is public, so the token tiles and the README note are gone.
+- **Easier API key setup** - the installer opens the Nexus API keys page for you (when a desktop session is
+  available) and says that the *Personal API Key* is at the very bottom of the page; the same hint is in
+  *Settings > Account & API > Where do I find my key?* and the README.
+- The video placeholder in descriptions now reads `[video]`.
+
 ## New in 0.5.13.6
 
 - **Steam artwork heals itself after any update** - the new version installs its own library artwork on its first

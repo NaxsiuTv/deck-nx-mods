@@ -874,7 +874,8 @@ class SettingsScreen(Screen):
                 dict(kind="button", label="Load key from a file", button="Load", fn=self.load_key_file,
                      desc="Reads ~/nexus_apikey.txt or a *apikey*.txt file from ~/Downloads."),
                 dict(kind="button", label="Where do I find my key?", button="Open", fn=self.open_key_page,
-                     desc="nexusmods.com > Settings > API Keys > Personal API Key."),
+                     desc="Opens next.nexusmods.com/settings/api-keys. Your key is the \"Personal API Key\" section at the very "
+                          "bottom of that page - scroll all the way down."),
                 dict(kind="cycle", label="Adult content filter (NSFW)", values=list(config.ADULT_MODES),
                      get=lambda: s.adult_mode, set=self.set_adult, desc=adult_desc,
                      fmt=lambda v: {"hide": "Hide", "profile": "Follow Nexus profile", "show": "Show"}[v]),
@@ -958,14 +959,6 @@ class SettingsScreen(Screen):
                      fn=self.about, desc="Data folder: " + config.DATA_DIR),
                 dict(kind="info", label="Not affiliated with Nexus Mods", value="", button="Read",
                      fn=self.about, desc=DISCLAIMER),
-                dict(kind="button", label="GitHub Token", value=self._token_text(), button="Edit",
-                     fn=self.edit_token,
-                     desc="Only needed when releases come from a private repository: a GitHub personal access "
-                          "token with read access. Stored only on this device. The editor has Steam keyboard, "
-                          "Paste and Clear buttons."),
-                dict(kind="button", label="Paste GitHub token from clipboard", button="Paste", fn=self.paste_token,
-                     button2="Clear", fn2=self.clear_token,
-                     desc="Copy the token in a browser first, then paste it here. Clear removes the saved token."),
             ]),
         ]
 
@@ -1172,7 +1165,7 @@ class SettingsScreen(Screen):
 
     def open_key_page(self):
         message(self.app, "API key", "Sign in at nexusmods.com, open Account Settings > API Keys and copy the "
-                                     "\"Personal API Key\" at the bottom of the page.",
+                                     "\"Personal API Key\" at the very bottom of the page (scroll all the way down).",
                 then=lambda: self.app.open_url("https://next.nexusmods.com/settings/api-keys"))
 
     def fetch_preferences(self):
@@ -1200,40 +1193,6 @@ class SettingsScreen(Screen):
         self.app.push(KeyboardDialog(self.app, "Extra Steam library path",
                                      ", ".join(self.app.settings.extra_library_paths), done,
                                      placeholder="/run/media/deck/SD/SteamLibrary"))
-
-    # ------------------------------------------------------------ GitHub token
-    def _token_text(self) -> str:
-        t = self.app.settings.github_token
-        return (t[:11] + "\u2022" * 6) if t else "not set"
-
-    def _set_token(self, v: str) -> None:
-        v = v.strip()
-        self.app.settings.github_token = v
-        self.app.settings.save()
-        if v:
-            log.register_secret(v)
-
-    def edit_token(self):
-        self.app.push(KeyboardDialog(self.app, "GitHub token", self.app.settings.github_token,
-                                     lambda v: self._set_token(v), secret=True,
-                                     placeholder="github_pat_...",
-                                     help_text="Tip: use Paste, or Steam + X to open Steam's keyboard."))
-
-    def paste_token(self):
-        t = read_clipboard().strip().split()
-        t = t[0] if t else ""
-        if len(t) < 20:
-            self.app.toast("The clipboard does not contain a GitHub token", "warn", 5)
-            return
-        self._set_token(t)
-        self.app.toast("GitHub token pasted", "ok")
-
-    def clear_token(self):
-        if not self.app.settings.github_token:
-            self.app.toast("There is no GitHub token to clear", "info")
-            return
-        self._set_token("")
-        self.app.toast("GitHub token cleared", "ok")
 
     def _update_text(self) -> str:
         a = self.app
@@ -1389,10 +1348,10 @@ class SettingsScreen(Screen):
             self._ensure = False
         self.scroll = max(0.0, min(self.scroll, max(0, total - area.h)))
         clip = gfx.get_clip(surf)
-        gfx.set_clip(surf, area.inflate(6, 6))
+        gfx.set_clip(surf, area)             # exactly the list area: rows slide cleanly under the section title
         for i, (o, (ry, rh, lines)) in enumerate(zip(opts, rows)):
             r = pygame.Rect(area.x, area.y + ry - int(self.scroll), area.w, rh)
-            if r.bottom < area.y - 6 or r.top > area.bottom + 6:
+            if r.bottom < area.y or r.top > area.bottom:
                 continue
             focused = self.col == 1 and i == self.opt
             gfx.rrect(surf, gfx.PANEL_HI if focused else gfx.BG2, r, 12)
