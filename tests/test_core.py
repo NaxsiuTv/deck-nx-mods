@@ -2769,9 +2769,9 @@ def test_four_part_release_versions_compare_correctly():
     assert not n("0.5.13", "0.5.13.1") and not n("0.5.13.1", "0.5.13.1") and not n("v0.5.13.0", "0.5.13")
 
 
-def test_version_is_0_5_13_5():
+def test_version_is_0_5_13_6():
     from decknxmods import __version__
-    assert __version__ == "0.5.13.5"
+    assert __version__ == "0.5.13.6"
 
 
 def _home_for_layout(update: bool, scale: float = 1.0):
@@ -3061,3 +3061,84 @@ def test_install_script_always_refreshes_artwork_after_steam_step():
     src = (pathlib.Path(__file__).resolve().parent.parent / "packaging" / "install.sh").read_text(encoding="utf-8")
     tail = src[src.index("--add-to-steam"):]
     assert any(ln.startswith('"$BIN" --refresh-steam-art') for ln in tail.splitlines())   # top level, not inside an if
+
+
+def test_update_from_old_v1_shortcut_replaces_every_old_image(tmp_path, monkeypatch):
+    """Old shortcut (lower-case keys, other install path, unsigned/negative appid) on TWO accounts, with stale
+    jpg/jpeg/webp images: all of them are replaced for the stored appid and only for it."""
+    from decknxmods import art, steam_shortcuts as sc
+    art_dir = tmp_path / "art"
+    art.export_art(str(art_dir))
+    new = (art_dir / "hero.png").read_bytes()
+    cfgs = []
+    for uid, appid in (("111", -1500000001), ("222", 2800000003)):      # signed and "already unsigned" forms
+        cfg = tmp_path / "userdata" / uid / "config"
+        (cfg / "grid").mkdir(parents=True)
+        (cfg / "shortcuts.vdf").write_bytes(sc.dumps({"shortcuts": {
+            "0": {"appname": "deckNxMods", "exe": '"/home/deck/DeckNxMods-1.0/DeckNxMods"', "appid": appid}}}))
+        u = appid & 0xFFFFFFFF
+        for fn in (f"{u}_hero.png", f"{u}p.jpg", f"{u}.jpeg", f"{u}_logo.webp", f"{u}_hero.jpg"):
+            (cfg / "grid" / fn).write_bytes(b"OLD V1 ART")
+        cfgs.append((cfg, u))
+    monkeypatch.setattr(sc, "userdata_config_dirs", lambda: [str(c) for c, _ in cfgs])
+    n = sc.refresh_art("/home/deck/.local/share/DeckNxMods/app/DeckNxMods", str(art_dir))
+    assert n == 10                                                       # 5 images x 2 accounts
+    for cfg, u in cfgs:
+        grid = cfg / "grid"
+        assert (grid / f"{u}_hero.png").read_bytes() == new
+        assert {f.name for f in grid.iterdir()} == {f"{u}p.png", f"{u}.png", f"{u}_hero.png", f"{u}_logo.png",
+                                                    f"{u}_icon.png"}   # stale jpg/jpeg/webp gone, nothing extra
+
+
+def test_shortcut_matching_is_case_insensitive_and_unsigned(tmp_path):
+    from decknxmods import steam_shortcuts as sc
+    cfg = tmp_path / "config"
+    cfg.mkdir()
+    (cfg / "shortcuts.vdf").write_bytes(sc.dumps({"Shortcuts": {
+        "0": {"AppName": "Something else", "Exe": '"/usr/bin/other"', "appid": 7},
+        "1": {"APPNAME": "Other name", "EXE": '"/opt/DeckNxMods.sh"', "AppId": -2},      # matched through the exe name
+        "2": {"appname": "decknxmods", "exe": "/x/y/z", "appid": "-3"}}}))
+    assert sc.existing_shortcut_ids(str(cfg), "/nowhere/DeckNxMods") == {(-2) & 0xFFFFFFFF, (-3) & 0xFFFFFFFF}
+
+
+def test_refresh_logs_appids_and_files(tmp_path, monkeypatch):
+    from decknxmods import art, log, steam_shortcuts as sc
+    cfg = tmp_path / "userdata" / "1" / "config"
+    cfg.mkdir(parents=True)
+    (cfg / "shortcuts.vdf").write_bytes(sc.dumps({"shortcuts": {"0": _vdf_entry(appid=-5)}}))
+    monkeypatch.setattr(sc, "userdata_config_dirs", lambda: [str(cfg)])
+    art_dir = tmp_path / "art"
+    art.export_art(str(art_dir))
+    lines = []
+    monkeypatch.setattr(log, "info", lambda msg, *a: lines.append(msg % a))
+    sc.refresh_art("/x/DeckNxMods", str(art_dir))
+    text = "\n".join(lines)
+    assert str((-5) & 0xFFFFFFFF) in text and "_hero.png" in text and "5 file(s)" in text
+
+
+def test_startup_art_check_runs_once_per_version(tmp_path, monkeypatch):
+    """The NEW binary heals the artwork itself on its first start (an old updater never ran its refresh)."""
+    from decknxmods import art, steam_shortcuts as sc
+    cfg = tmp_path / "userdata" / "1" / "config"
+    cfg.mkdir(parents=True)
+    monkeypatch.setattr(sc, "userdata_config_dirs", lambda: [str(cfg)])
+    art_dir = tmp_path / "art"
+    art.export_art(str(art_dir))
+    marker_dir = tmp_path / "data"
+    marker_dir.mkdir()
+    exe = "/x/DeckNxMods"
+    assert sc.refresh_if_stale(exe, str(art_dir), str(marker_dir), "9.9") == 0      # no shortcut yet: retry next time
+    assert not (marker_dir / sc.ART_MARKER).exists()
+    (cfg / "shortcuts.vdf").write_bytes(sc.dumps({"shortcuts": {"0": _vdf_entry(appid=-9)}}))
+    assert sc.refresh_if_stale(exe, str(art_dir), str(marker_dir), "9.9") == 5
+    assert (marker_dir / sc.ART_MARKER).read_text() == "9.9"
+    assert sc.refresh_if_stale(exe, str(art_dir), str(marker_dir), "9.9") == 0      # same version: nothing to do
+    assert sc.refresh_if_stale(exe, str(art_dir), str(marker_dir), "10.0") == 5     # next version: refreshed again
+
+
+def test_app_wires_startup_art_and_logged_refresh_flag():
+    import inspect
+    from decknxmods import app
+    src = inspect.getsource(app)
+    assert "_startup_art" in src and "refresh_if_stale" in src and "log.setup()" in src
+    assert "import threading" in src

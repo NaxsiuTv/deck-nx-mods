@@ -6,6 +6,7 @@ import os
 import queue
 import subprocess
 import sys
+import threading
 import time
 import traceback
 
@@ -83,6 +84,32 @@ class App:
         self._refresh_nexus_games()
         if not headless:
             self.check_update(silent=True, timeout=STARTUP_UPDATE_TIMEOUT)
+            self._startup_art()
+
+    def _startup_art(self) -> None:
+        """First start of a new installed version: make sure the Steam library artwork matches it (see
+        steam_shortcuts.refresh_if_stale). Frozen builds only, background thread, never shown to the user."""
+        if not getattr(sys, "frozen", False):
+            return
+
+        def work():
+            from . import art, steam_shortcuts
+            art_dir = os.path.join(config.DATA_DIR, "art")
+            art.export_art(art_dir)
+            n = steam_shortcuts.refresh_if_stale(os.path.abspath(sys.executable), art_dir, config.DATA_DIR, __version__)
+            if n:
+                art.refresh_desktop_icon(art_dir)
+            return n
+
+        threading.Thread(target=lambda: self._art_done(work), daemon=True).start()
+
+    @staticmethod
+    def _art_done(work) -> None:
+        try:
+            n = work()
+            log.info("Startup artwork check: %d file(s) installed", n)
+        except Exception as e:  # noqa: BLE001 - artwork must never disturb the app
+            log.warning("Startup artwork check failed: %s", e)
 
     # ----------------------------------------------------------------- display
     def _open_display(self, windowed: bool, headless: bool) -> None:
@@ -689,11 +716,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.refresh_steam_art:
         os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
         from . import art, steam_shortcuts
+        config.ensure_dirs()
+        log.setup()                                        # so the appids and files below end up in decknxmods.log
         art_dir = os.path.join(config.DATA_DIR, "art")
         art.export_art(art_dir)
         exe = os.path.abspath(sys.executable if getattr(sys, "frozen", False) else sys.argv[0])
         n = steam_shortcuts.refresh_art(exe, art_dir)
         icon = art.refresh_desktop_icon(art_dir)
+        log.info("--refresh-steam-art: %d file(s), desktop icon %s", n, "refreshed" if icon else "not installed")
         print(f"Steam artwork refreshed ({n} file(s)); desktop icon {'refreshed' if icon else 'not installed'}")
         return 0
     if args.add_to_steam:

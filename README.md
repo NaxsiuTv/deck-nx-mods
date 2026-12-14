@@ -41,6 +41,12 @@ built-in controls, any number of external pads, or the touch screen alone.
 - **`nxm://` links** - the "Mod Manager Download" button on Nexus (Desktop Mode) hands the file to the running
   app (this is the way to install with a Free account).
 
+### New in 0.5.13.6
+
+- **Steam artwork heals itself after any update** - the new version installs its own library artwork on its first
+  start (previously only the older, already running updater could do it). Shortcuts are matched whatever the
+  capitalisation of their fields, and every step (appid, files replaced or removed) is written to the log.
+
 ### New in 0.5.13.5
 
 - **Steam artwork now lands on the right shortcut** - the installer and the in-app updater read the shortcut's real
