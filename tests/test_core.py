@@ -3142,3 +3142,18 @@ def test_app_wires_startup_art_and_logged_refresh_flag():
     src = inspect.getsource(app)
     assert "_startup_art" in src and "refresh_if_stale" in src and "log.setup()" in src
     assert "import threading" in src
+
+
+def test_changelog_split_from_readme():
+    import pathlib
+    root = pathlib.Path(__file__).resolve().parent.parent
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    log = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "New in 0.4.0" in log and "New in 0.5.13.6" in log and log.index("0.5.13.6") < log.index("0.4.0")
+    assert "New in 0." not in readme                                     # history lives in CHANGELOG.md only
+    assert "(CHANGELOG.md)" in readme and "github.com/NaxsiuTv/deck-nx-mods/releases" in readme
+    heads = [ln for ln in readme.splitlines() if ln.startswith("## ")]
+    assert heads.index("## Installing on a Steam Deck") == heads.index("## Features") + 1
+    assert "## Support the project" not in readme
+    for must in ("Disclaimer:", "## License", "## Trademark & Naming Notice"):
+        assert must in readme
