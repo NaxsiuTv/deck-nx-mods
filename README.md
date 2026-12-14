@@ -38,8 +38,12 @@ built-in controls, any number of external pads, or the touch screen alone.
 - **Game tabs** - three: **Browse** (search bar, a swipeable *Collections* carousel and the *Mods* grid; Trending is a
   sort option), **Manage** (My Mods, Load Order, Health, Updates) and **Downloads** (queue + archives).
 - **Steam** - Steam libraries are detected automatically, including the SD card.
-- **`nxm://` links** - the "Mod Manager Download" button on Nexus (Desktop Mode) hands the file to the running
-  app (this is the way to install with a Free account).
+- **Free accounts** - **Download from Mod Page** opens the mod's Files tab in a full browser (also from Gaming Mode);
+  "Mod Manager Download" there is handed to the running app (`nxm://`), and a Manual Download in `~/Downloads` is
+  picked up and offered for installation.
+- **`nxm://` links** - "Mod Manager Download" on Nexus hands the file to the already running app and installs it.
+- **Error reports** - **Report Error to GitHub** (on an error toast and in *Settings > Diagnostics*) copies a cleaned
+  report (no API key, account name, home folder or Steam ID) to the clipboard and opens a pre-filled GitHub issue.
 
 ## Installing on a Steam Deck
 

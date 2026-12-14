@@ -39,6 +39,48 @@ def parse(url: str) -> NxmLink:
                    user_id=(q.get("user_id") or [None])[0])
 
 
+def link_from_argv(argv) -> str | None:
+    """The nxm:// link among command-line arguments (``--nxm URL``, a bare URL, any capitalisation)."""
+    for a in argv or ():
+        if isinstance(a, str) and a.lower().startswith("nxm://"):
+            return a
+    return None
+
+
+def instance_running() -> bool:
+    """True when another DeckNxMods holds the instance lock (probe only: the lock is released again)."""
+    try:
+        import fcntl
+    except ImportError:
+        return False
+    path = os.path.join(config.DATA_DIR, "instance.lock")
+    if not os.path.exists(path):
+        return False
+    try:
+        fh = open(path, "a+")
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    else:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        return False
+    finally:
+        fh.close()
+
+
+def handoff_if_running(argv) -> bool:
+    """Fast path for the second process started by the browser's "Mod Manager Download": when DeckNxMods is already
+    running, drop the link into its queue and return True (the caller exits at once, before importing pygame)."""
+    link = link_from_argv(argv)
+    if not link or not instance_running():
+        return False
+    enqueue(link)
+    return True
+
+
 _lock_handle = None
 
 

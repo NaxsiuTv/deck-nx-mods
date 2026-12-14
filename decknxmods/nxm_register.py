@@ -47,6 +47,25 @@ def register(exe: str | None = None) -> str:
     return path
 
 
+def desktop_matches(exe: str) -> bool:
+    """The installed .desktop file exists and starts THIS executable."""
+    try:
+        with open(os.path.join(apps_dir(), DESKTOP_NAME), encoding="utf-8") as fh:
+            return f'Exec="{exe}" --nxm %u' in fh.read()
+    except OSError:
+        return False
+
+
+def ensure_registered(exe: str | None = None) -> bool:
+    """Startup check (also in Gaming Mode): (re)register unless the .desktop file points at this executable and
+    xdg-mime already maps nxm:// to it. Returns True when it had to register."""
+    exe = exe or exec_path()
+    if desktop_matches(exe) and is_registered():
+        return False
+    register(exe)
+    return True
+
+
 def is_registered() -> bool:
     if not shutil.which("xdg-mime"):
         return os.path.isfile(os.path.join(apps_dir(), DESKTOP_NAME))

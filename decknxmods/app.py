@@ -10,7 +10,7 @@ import threading
 import time
 import traceback
 
-from . import APP_NAME, __version__, config, log, nxm
+from . import APP_NAME, __version__, browser, config, dlwatch, log, nxm, report
 
 
 STARTUP_UPDATE_TIMEOUT = 6      # seconds: the launch-time release check gives up quickly and stays silent
@@ -63,6 +63,12 @@ class App:
                                          on_event=lambda kind, task: self.call_soon(
                                              lambda: self._on_task_event(kind, task)))
         self._nxm_poll = 0.0
+        self.dl_watch = None                        # DownloadWatcher after "Download from Mod Page"
+        self._watch_poll = 0.0
+        self.pending_manual: list[tuple] = []       # (game, mod, archive path) waiting for a one-click install offer
+        self.last_error = ""                        # last error shown to the user, for "Report Error to GitHub"
+        self._report_offered = 0.0
+        self._toast_hits: list[tuple] = []
         self.errors = 0
         self.update_info: dict | None = None        # latest release check (None = unknown)
         self.update_state = ""                      # "", "checking...", "Downloading 40%", error text...
@@ -85,6 +91,23 @@ class App:
         if not headless:
             self.check_update(silent=True, timeout=STARTUP_UPDATE_TIMEOUT)
             self._startup_art()
+            self._startup_nxm()
+
+    def _startup_nxm(self) -> None:
+        """Make sure nxm:// still points at THIS executable (also when started from Gaming Mode). Installed build
+        only, background thread, silent."""
+        if not getattr(sys, "frozen", False):
+            return
+
+        def work():
+            from . import nxm_register
+            try:
+                if nxm_register.ensure_registered():
+                    log.info("nxm:// handler (re)registered at startup")
+            except Exception as e:  # noqa: BLE001 - never disturb the app
+                log.warning("nxm:// registration check failed: %s", e)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _startup_art(self) -> None:
         """First start of a new installed version: make sure the Steam library artwork matches it (see
@@ -328,6 +351,8 @@ class App:
         self._calls.put(fn)
 
     def toast(self, text: str, kind: str = "info", seconds: float = 3.5) -> None:
+        if kind == "error":
+            self.last_error = text
         self.toasts.append((text, kind, time.time() + seconds))
         self.toasts = self.toasts[-4:]
 
@@ -378,6 +403,101 @@ class App:
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
             self.toast(path, "warn", 8)
+
+    def open_external(self, url: str) -> bool:
+        """Open ``url`` in a full browser window (Flatpak / system browser, even from Gaming Mode)."""
+        try:
+            name = browser.open_external(url)
+        except (OSError, ValueError) as e:
+            log.warning("Could not open a browser: %s", e)
+            self.toast(url, "warn", 8)
+            return False
+        self.toast(f"Opening in browser ({name.split('.')[-1]})...", "info")
+        return True
+
+    def open_mod_files_page(self, game, mod: dict) -> None:
+        """Free accounts: the Files tab of the mod in the browser, and watch ~/Downloads for a manual download."""
+        url = f"https://www.nexusmods.com/{game.nexus_domain}/mods/{mod['mod_id']}?tab=files"
+        if self.open_external(url):
+            self.watch_manual_downloads(game, mod)
+
+    def watch_manual_downloads(self, game, mod: dict, seconds: float = dlwatch.WATCH_SECONDS) -> None:
+        dest = os.path.join(self.settings.downloads, game.id)
+        if self.dl_watch is not None and not self.dl_watch.expired and self.dl_watch.mod.get("mod_id") == mod.get("mod_id"):
+            self.dl_watch.extend(seconds)
+            return
+        self.dl_watch = dlwatch.DownloadWatcher(dlwatch.downloads_folder(), dest, game, mod, seconds)
+        log.info("Watching %s for a manual download of mod %s", self.dl_watch.folder, mod.get("mod_id"))
+
+    def _poll_manual_downloads(self, dt: float) -> None:
+        w = self.dl_watch
+        if w is None:
+            return
+        self._watch_poll -= dt
+        if self._watch_poll <= 0:
+            self._watch_poll = 2.0
+            for path in w.poll():
+                log.info("Manual download detected and moved: %s", os.path.basename(path))
+                self.pending_manual.append((w.game, w.mod, path))
+                self.toast(f"Downloaded: {os.path.basename(path)} - return to DeckNxMods to install it", "ok", 6)
+            if w.expired:
+                self.dl_watch = None
+        if self.pending_manual and self.stack and not getattr(self.stack[-1], "overlay", False):
+            try:
+                focused = bool(self.pg.key.get_focused())
+            except Exception:  # noqa: BLE001
+                focused = True
+            if focused:
+                self.offer_install(*self.pending_manual.pop(0))
+
+    def offer_install(self, game, mod: dict, path: str) -> None:
+        from .downloads import Task
+        from .ui.base import confirm
+        name = mod.get("name") or os.path.basename(path)
+
+        def go():
+            self.downloads.submit(Task(game=game, name=name, mod_id=mod.get("mod_id", 0), file_id=0,
+                                       file_name=os.path.basename(path), local_path=path,
+                                       thumbnail=mod.get("thumbnail", "")))
+            self.toast(f"Installing: {os.path.basename(path)}", "info")
+
+        confirm(self, "Install the downloaded file?",
+                f"{os.path.basename(path)}\n\nFound in your Downloads and moved to DeckNxMods. "
+                f"Install it for {game.name} now?", go, yes="Install", no="Later")
+
+    # -------------------------------------------------------------- error reports
+    def report_error(self, error: str | None = None) -> None:
+        """Report Error to GitHub: sanitized report -> clipboard + ~/Downloads file + pre-filled GitHub issue."""
+        from .ui.base import message, write_clipboard
+        err = error or self.last_error or "(no error recorded - manual report)"
+        try:
+            info = report.prepare(err, write_clipboard)
+        except Exception as e:  # noqa: BLE001
+            log.exception("report failed")
+            self.toast(f"Could not prepare the report: {e}", "error", 6)
+            return
+        opened = self.open_external(info["url"])
+        lines = ["The report was cleaned of your API key, account name, home folder and Steam ID."]
+        lines.append("It is in your clipboard - press Ctrl+V / Paste in the GitHub form." if info["copied"]
+                     else "The clipboard is not available here.")
+        if info["path"]:
+            lines.append("Saved to: " + info["path"].replace(os.path.expanduser("~"), "~")
+                         + "\n(no GitHub account? paste it on the Nexus Mods page instead)")
+        if not opened:
+            lines.append("The browser could not be opened - open the file above and report it manually.")
+        message(self, "Report Error to GitHub", "\n\n".join(lines))
+
+    def offer_report(self, error: str) -> None:
+        """After a crash-type error: a dialog (controller friendly) with Report Error to GitHub / Dismiss."""
+        from .ui.base import confirm
+        now = time.time()
+        if now - self._report_offered < 120:
+            return
+        self._report_offered = now
+        shown = report.sanitize_log_for_report(error)[:300]
+        confirm(self, "Something went wrong", shown + "\n\nSend a cleaned report to GitHub? (your API key and "
+                "personal paths are removed first)", lambda: self.report_error(error),
+                yes="Report Error to GitHub", no="Dismiss")
 
     def open_url(self, url: str) -> None:
         # Inside Steam (Gaming Mode) open it in the Steam overlay browser.
@@ -497,7 +617,9 @@ class App:
                     if ev.type == pg.MOUSEMOTION and not pg.mouse.get_visible() and not ev.buttons[0]:
                         if abs(ev.rel[0]) + abs(ev.rel[1]) > 2:
                             pg.mouse.set_visible(True)
-                    if ev.type == pg.MOUSEBUTTONDOWN and ev.button == 1:
+                    if ev.type == pg.MOUSEBUTTONDOWN and ev.button == 1 and self._tap_error_toast(self.to_logical(ev.pos)):
+                        pass
+                    elif ev.type == pg.MOUSEBUTTONDOWN and ev.button == 1:
                         top.pointer_down(self.to_logical(ev.pos))
                     elif ev.type == pg.MOUSEBUTTONUP and ev.button == 1:
                         top.pointer_up(self.to_logical(ev.pos))
@@ -547,6 +669,7 @@ class App:
                     self.handle_nxm(url)
             self._guard(lambda: [s.update(dt) for s in list(self.stack)], "update")
             self._guard(lambda: self.stack[-1].fling_update(dt), "update")
+            self._poll_manual_downloads(dt)
             if self._guard(lambda: self.draw(now), "draw"):
                 self._draw_fails = 0
             else:
@@ -554,10 +677,20 @@ class App:
                 if self._draw_fails >= 3 and len(self.stack) > 1:        # a screen that cannot draw is closed
                     bad = self.stack.pop()
                     self._draw_fails = 0
+                    self.call_soon(lambda m=self.last_error, n=type(bad).__name__:
+                                   self.offer_report(f"Closed a screen that failed to draw ({n}): {m}"))
                     self.toast(f"Closed a screen that failed to draw ({type(bad).__name__}) - see the log", "error", 6)
             frame += 1
             if max_frames is not None and frame >= max_frames:
                 break
+
+    def _tap_error_toast(self, pos) -> bool:
+        for rect, text in self._toast_hits:
+            if rect.collidepoint(pos):
+                self.toasts = [t for t in self.toasts if t[0] != text]
+                self.report_error(text)
+                return True
+        return False
 
     def _guard(self, fn, what: str) -> bool:
         """Run one piece of the frame; an exception is logged and shown as a toast instead of ending the app."""
@@ -568,6 +701,7 @@ class App:
             self.errors += 1
             traceback.print_exc()
             log.exception("%s failed", what)
+            self.last_error = f"{what} failed: {type(e).__name__}: {e}"
             now = time.time()
             if now - getattr(self, "_err_toast", 0.0) > 3.0:             # never a toast per frame
                 self._err_toast = now
@@ -589,16 +723,21 @@ class App:
         tnow = time.time()
         self.toasts = [t for t in self.toasts if t[2] > tnow]
         y = gfx.H - gfx.FOOTER_H - 12
+        self._toast_hits = []
         for text, kind, _exp in reversed(self.toasts):
             col = {"ok": gfx.OK, "error": gfx.ERR, "warn": gfx.WARN}.get(kind, gfx.ACCENT)
             lines = gfx.wrap(text, 18, 500, max_lines=3)
-            h = 24 + 24 * len(lines)
+            extra = 22 if kind == "error" else 0
+            h = 24 + 24 * len(lines) + extra
             y -= h
             r = pg.Rect(gfx.W - 556, y, 532, h)
             gfx.card(surf, r, False, 12)
             gfx.rrect(surf, col, (r.x + 1, r.y + 10, 5, r.h - 20), 3)
             for i, ln in enumerate(lines):
                 gfx.text(surf, ln, (r.x + 22, r.y + 12 + i * 24), 18)
+            if kind == "error":
+                gfx.text(surf, "Tap to report this error to GitHub", (r.x + 22, r.bottom - 26), 14, gfx.DIM)
+                self._toast_hits.append((r, text))
             y -= 8
         pg.display.flip()
 

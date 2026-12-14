@@ -3,6 +3,24 @@
 All notable changes to DeckNxMods, newest first. Download releases from the
 [Releases](https://github.com/NaxsiuTv/deck-nx-mods/releases) page.
 
+## New in 0.5.13.8
+
+- **Free accounts: Download from Mod Page** - instead of a button that ended in an error, the mod screen shows
+  **Download from Mod Page**. It opens the mod's Files tab (`nexusmods.com/<game>/mods/<id>?tab=files`) in a real
+  browser window - Firefox, Chrome, Brave or Edge (Flatpak first, then system binaries, then `xdg-open`) - so it works
+  as a normal Gamescope window in Gaming Mode instead of Steam's cut-down overlay browser.
+- **Mod Manager Download goes straight to the running app** - the `nxm://` link is handed to the already running
+  DeckNxMods (no second copy of the app starts), which downloads with the key from the link and installs the mod.
+  The nxm:// handler registration is checked at every start (also from Gaming Mode) and repaired when needed.
+- **Manual Download is not lost** - for a few minutes after *Download from Mod Page* DeckNxMods watches
+  `~/Downloads`; a new `.zip` / `.7z` / `.rar` is moved into its downloads folder and offered for one-click
+  installation when you return to the app.
+- **Report Error to GitHub** - offered with an error toast (tap it), after a crash-type error, and in
+  *Settings > Diagnostics*. The last 100 log lines are cleaned of your API key, tokens, `nxm://` key / expires /
+  user_id, home folder, account name and Steam IDs; the report is copied to the clipboard, saved to
+  `~/Downloads/DeckNxMods-error-report.txt` and a pre-filled GitHub issue opens in your browser. Nothing is sent by
+  the app itself.
+
 ## New in 0.5.13.7
 
 - **Fixed: mod pages closing with "Text has zero width"** - descriptions, names or file names made only of

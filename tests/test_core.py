@@ -2769,9 +2769,9 @@ def test_four_part_release_versions_compare_correctly():
     assert not n("0.5.13", "0.5.13.1") and not n("0.5.13.1", "0.5.13.1") and not n("v0.5.13.0", "0.5.13")
 
 
-def test_version_is_0_5_13_7():
+def test_version_is_0_5_13_8():
     from decknxmods import __version__
-    assert __version__ == "0.5.13.7"
+    assert __version__ == "0.5.13.8"
 
 
 def _home_for_layout(update: bool, scale: float = 1.0):
@@ -3236,7 +3236,7 @@ def test_settings_has_no_github_token_ui_but_still_honours_a_saved_token(monkeyp
     from decknxmods import config
     screens, scr, app = _settings_screen(monkeypatch)
     labels = [o["label"] for _, opts in scr.categories() for o in opts]
-    assert not any("GitHub" in lb for lb in labels)
+    assert not any("token" in lb.lower() for lb in labels)
     assert "Where do I find my key?" in labels and "Update & Restart" in labels
     assert not any(hasattr(scr, n) for n in ("edit_token", "paste_token", "clear_token"))
     assert config.Settings().github_token == ""                           # the field still exists for dev use
@@ -3277,3 +3277,410 @@ def test_settings_list_is_clipped_exactly_to_its_area(monkeypatch):
     assert list_clips
     for c in list_clips:
         assert c.top == panel.y + 66 and c.left == panel.x + 14       # no inflate: nothing climbs over the title
+
+
+# ------------------------------------------------------------------ v0.5.13.8
+def _free_detail(monkeypatch, premium):
+    from unittest.mock import MagicMock
+    import pygame
+    from decknxmods.ui import screens
+    pygame.font.init()
+    monkeypatch.setattr(screens, "run_async", lambda *a, **k: None)
+    app = MagicMock()
+    app.client = None
+    app.status_line.return_value = ""
+    app.images.get.return_value = None
+    app.mods.find.return_value = None
+    app.update_available = False
+    app.inputs.text_mode = False
+    app.settings.nexus_premium = premium
+    g = screens.GameProfile.from_dict({"id": "w3", "name": "W3", "nexus_domain": "witcher3"})
+    scr = screens.ModDetailScreen(app, g, {"mod_id": 77, "name": "Cool Mod"})
+    scr.loading = scr.files_loading = False
+    scr.files = [{"file_id": 5, "name": "Main", "version": "1.0", "category": "MAIN", "date": 0, "primary": True,
+                  "size": 10}]
+    scr._pick_default()
+    return screens, scr, app, g
+
+
+def _drawn_texts(monkeypatch, scr):
+    import pygame
+    from decknxmods.ui import gfx
+    seen = []
+    real = gfx.text
+    monkeypatch.setattr(gfx, "text", lambda surf, s, *a, **k: (seen.append(str(s)), real(surf, s, *a, **k))[1])
+    scr.render(pygame.Surface((1280, 800)), 0.0)
+    return seen
+
+
+def test_free_account_gets_download_from_mod_page_button_and_it_opens_the_files_tab(monkeypatch):
+    screens, scr, app, g = _free_detail(monkeypatch, premium=False)
+    texts = _drawn_texts(monkeypatch, scr)
+    assert "Download from Mod Page" in texts and "Download & Install" not in texts
+    scr.download_chosen()
+    app.open_mod_files_page.assert_called_once_with(g, scr.mod)
+    app.downloads.submit.assert_not_called()                              # no direct download, no "free account" error
+    screens2, scr2, app2, _ = _free_detail(monkeypatch, premium=True)
+    texts2 = _drawn_texts(monkeypatch, scr2)
+    assert "Download & Install" in texts2 and "Download from Mod Page" not in texts2
+
+
+def test_app_opens_files_tab_url_in_external_browser_and_starts_watching(monkeypatch):
+    from types import SimpleNamespace
+    from decknxmods import app as appmod
+    opened, watched = [], []
+    fake = SimpleNamespace(open_external=lambda u: opened.append(u) or True,
+                           watch_manual_downloads=lambda g, m: watched.append((g, m)))
+    g = SimpleNamespace(nexus_domain="witcher3", id="witcher3")
+    appmod.App.open_mod_files_page(fake, g, {"mod_id": 77, "name": "M"})
+    assert opened == ["https://www.nexusmods.com/witcher3/mods/77?tab=files"] and watched
+    opened.clear(); watched.clear()
+    fake.open_external = lambda u: False                                  # browser failed: do not watch
+    appmod.App.open_mod_files_page(fake, g, {"mod_id": 1})
+    assert not watched
+
+
+def test_start_download_for_free_account_opens_mod_page(monkeypatch):
+    from types import SimpleNamespace
+    from decknxmods.ui import screens
+    calls = []
+    s = SimpleNamespace(api_key="k", nexus_premium=False, extra_library_paths=[])
+    app = SimpleNamespace(settings=s, open_mod_files_page=lambda g, m: calls.append((g, m)),
+                          downloads=SimpleNamespace(submit=lambda t: calls.append("SUBMIT")),
+                          toast=lambda *a, **k: None)
+    game = SimpleNamespace(game_dir=lambda extra: "/games/x", name="X")
+    task = SimpleNamespace(mod_id=9, name="N", thumbnail="", file_name="f")
+    screens.start_download(app, game, task)
+    assert calls == [(game, {"mod_id": 9, "name": "N", "thumbnail": ""})]
+    s.nexus_premium = True
+    screens.start_download(app, game, task)
+    assert calls[-1] == "SUBMIT"
+
+
+def _fake_which(available):
+    return lambda name: ("/usr/bin/" + name) if name in available else None
+
+
+def test_browser_choice_order_and_clean_launch(monkeypatch):
+    from decknxmods import browser
+    monkeypatch.setattr(browser.shutil, "which", _fake_which({"flatpak", "firefox", "brave", "xdg-open"}))
+    inst = {"com.google.Chrome", "org.mozilla.firefox"}
+    monkeypatch.setattr(browser, "flatpak_installed", lambda a: a in inst)
+    assert browser.browser_command("https://x")[0] == ["flatpak", "run", "org.mozilla.firefox", "https://x"]
+    inst.discard("org.mozilla.firefox")
+    assert browser.browser_command("https://x")[0][:3] == ["flatpak", "run", "com.google.Chrome"]
+    inst.clear()
+    inst.add("com.microsoft.Edge")
+    inst.add("com.brave.Browser")
+    assert browser.browser_command("https://x")[0][2] == "com.brave.Browser"
+    inst.clear()
+    assert browser.browser_command("https://x")[0] == ["firefox", "https://x"]          # system binary before xdg-open
+    monkeypatch.setattr(browser.shutil, "which", _fake_which({"xdg-open"}))
+    assert browser.browser_command("https://x")[0] == ["xdg-open", "https://x"]
+    # launched detached and without Steam's overlay variables
+    monkeypatch.setenv("LD_PRELOAD", "gameoverlayrenderer.so")
+    monkeypatch.setenv("SteamAppId", "123")
+    got = {}
+    monkeypatch.setattr(browser.subprocess, "Popen", lambda argv, **kw: got.update(argv=argv, **kw))
+    assert browser.open_external("https://www.nexusmods.com/x/mods/1?tab=files") == "xdg-open"
+    assert got["start_new_session"] is True and "LD_PRELOAD" not in got["env"] and "SteamAppId" not in got["env"]
+    with pytest.raises(ValueError):
+        browser.open_external("file:///etc/passwd")
+    with pytest.raises(ValueError):
+        browser.open_external("steam://openurl/https://x")
+
+
+def test_open_external_falls_back_to_xdg_open_when_the_browser_cannot_start(monkeypatch):
+    from decknxmods import browser
+    monkeypatch.setattr(browser, "browser_command", lambda url: (["nonexistent-browser", url], "nb"))
+    runs = []
+
+    def popen(argv, **kw):
+        runs.append(argv[0])
+        if argv[0] == "nonexistent-browser":
+            raise FileNotFoundError(argv[0])
+    monkeypatch.setattr(browser.subprocess, "Popen", popen)
+    assert browser.open_external("https://x") == "xdg-open" and runs == ["nonexistent-browser", "xdg-open"]
+
+
+def _nxm_dirs(monkeypatch, tmp_path):
+    from decknxmods import config, nxm
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(config, "NXM_QUEUE_DIR", str(tmp_path / "data" / "q"))
+    return nxm
+
+
+LINK = "nxm://witcher3/mods/5/files/9?key=abcDEF&expires=1700000000&user_id=1"
+
+
+def test_nxm_link_is_handed_to_the_running_instance_before_anything_heavy_starts(monkeypatch, tmp_path):
+    nxm = _nxm_dirs(monkeypatch, tmp_path)
+    assert nxm.link_from_argv(["--nxm", LINK]) == LINK and nxm.link_from_argv([LINK.upper()]) == LINK.upper()
+    assert nxm.link_from_argv(["--windowed"]) is None
+    monkeypatch.setattr(nxm, "instance_running", lambda: True)
+    assert nxm.handoff_if_running(["--nxm", LINK]) is True
+    assert nxm.drain() == [LINK]                                         # the running instance picks it up
+    monkeypatch.setattr(nxm, "instance_running", lambda: False)
+    assert nxm.handoff_if_running(["--nxm", LINK]) is False and nxm.drain() == []   # no instance: start normally
+    monkeypatch.setattr(nxm, "instance_running", lambda: True)
+    assert nxm.handoff_if_running(["--windowed"]) is False               # no link, nothing to hand over
+
+
+def test_instance_probe_with_a_busy_and_a_free_lock(monkeypatch, tmp_path):
+    import sys, types
+    nxm = _nxm_dirs(monkeypatch, tmp_path)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "instance.lock").write_text("1")
+    state = {"busy": True, "unlocked": 0}
+    fake = types.ModuleType("fcntl")
+    fake.LOCK_EX, fake.LOCK_NB, fake.LOCK_UN = 2, 4, 8
+
+    def flock(fd, op):
+        if op & fake.LOCK_UN:
+            state["unlocked"] += 1
+        elif state["busy"]:
+            raise BlockingIOError()
+    fake.flock = flock
+    monkeypatch.setitem(sys.modules, "fcntl", fake)
+    assert nxm.instance_running() is True
+    state["busy"] = False
+    assert nxm.instance_running() is False and state["unlocked"] == 1     # probing never keeps the lock
+
+
+def test_real_instance_lock_is_seen_by_the_probe(monkeypatch, tmp_path):
+    pytest.importorskip("fcntl")                                         # POSIX only (the Deck / CI)
+    nxm = _nxm_dirs(monkeypatch, tmp_path)
+    assert nxm.instance_running() is False                               # nothing running yet
+    assert nxm.acquire_instance_lock() is True
+    try:
+        assert nxm.instance_running() is True
+        assert nxm.handoff_if_running(["--nxm", LINK]) is True and nxm.drain() == [LINK]
+    finally:
+        nxm._lock_handle.close()
+        nxm._lock_handle = None
+    assert nxm.instance_running() is False
+
+
+def test_second_process_with_a_link_queues_it_and_exits_when_the_app_is_running(monkeypatch, tmp_path):
+    from decknxmods import app as appmod
+    nxm = _nxm_dirs(monkeypatch, tmp_path)
+    monkeypatch.setattr(nxm, "acquire_instance_lock", lambda: False)
+    assert appmod.main(["--nxm", LINK]) == 0
+    assert nxm.drain() == [LINK]
+
+
+def test_running_instance_turns_a_queued_link_into_a_download_with_the_link_key(monkeypatch):
+    from types import SimpleNamespace
+    from decknxmods import app as appmod
+    from decknxmods.ui import screens
+    submitted, toasts = [], []
+    g = SimpleNamespace(id="w3", nexus_domain="witcher3")
+    client = SimpleNamespace(mod=lambda d, i, quiet=False: {"name": "Mod", "thumbnail": "t"},
+                             files=lambda d, i: [{"file_id": 9, "name": "f.zip", "version": "1"}])
+    fake = SimpleNamespace(games=[g], settings=SimpleNamespace(api_key="K" * 30), client=client,
+                           toast=lambda t, *a, **k: toasts.append(t), pending_collection={},
+                           downloads=SimpleNamespace(submit=lambda t: submitted.append(t)))
+    monkeypatch.setattr(screens, "run_async", lambda app, fn, ok, err=None: ok(fn()))
+    appmod.App.handle_nxm(fake, LINK)
+    t = submitted[0]
+    assert (t.mod_id, t.file_id, t.nxm_key, t.nxm_expires) == (5, 9, "abcDEF", "1700000000")
+    assert t.game is g and not t.local_path
+
+
+def test_nxm_registration_is_checked_at_startup_and_repaired(monkeypatch, tmp_path):
+    import inspect
+    from decknxmods import app as appmod, nxm_register as nr
+    monkeypatch.setattr(nr, "apps_dir", lambda: str(tmp_path))
+    exe = "/home/deck/.local/share/DeckNxMods/app/DeckNxMods"
+    assert not nr.desktop_matches(exe)
+    calls = []
+    monkeypatch.setattr(nr, "register", lambda e=None: calls.append(e) or "p")
+    monkeypatch.setattr(nr, "is_registered", lambda: True)
+    assert nr.ensure_registered(exe) is True and calls == [exe]          # no .desktop yet -> registered
+    (tmp_path / nr.DESKTOP_NAME).write_text(nr.desktop_entry(exe))
+    assert nr.ensure_registered(exe) is False                            # correct and mapped -> left alone
+    assert nr.ensure_registered("/other/DeckNxMods") is True             # points at another build -> repaired
+    monkeypatch.setattr(nr, "is_registered", lambda: False)
+    assert nr.ensure_registered(exe) is True                             # xdg-mime lost the mapping -> repaired
+    src = inspect.getsource(appmod.App)
+    assert "_startup_nxm" in src and "ensure_registered" in src
+    import pathlib
+    entry = (pathlib.Path(__file__).resolve().parent.parent / "packaging" / "entry.py").read_text(encoding="utf-8")
+    assert "handoff_if_running" in entry and entry.index("handoff_if_running") < entry.index("decknxmods.app")
+
+
+def test_watcher_picks_up_a_manual_download_and_ignores_the_rest(tmp_path):
+    import os
+    from decknxmods import dlwatch
+    dl, dest = tmp_path / "Downloads", tmp_path / "mods" / "w3"
+    dl.mkdir()
+    (dl / "old.zip").write_bytes(b"x" * 10)                              # was there before: never touched
+    clock = [os.stat(dl / "old.zip").st_mtime + 100.0]
+    w = dlwatch.DownloadWatcher(str(dl), str(dest), "G", {"mod_id": 1}, 600, now=lambda: clock[0])
+    (dl / "notes.txt").write_text("no")
+    (dl / "mod.zip.part").write_bytes(b"x")
+    (dl / "other.crdownload").write_bytes(b"x")
+    (dl / ".hidden.zip").write_bytes(b"x")
+    assert w.poll() == []
+    new = dl / "Cool Mod-123-1-0.7z"
+    new.write_bytes(b"A" * 100)
+    clock[0] = os.stat(new).st_mtime + 5
+    assert w.poll() == []                                                # first sighting: wait until it stops growing
+    new.write_bytes(b"A" * 200)                                          # still growing
+    clock[0] += 5
+    assert w.poll() == []
+    clock[0] += 5
+    moved = w.poll()                                                     # size unchanged between polls -> complete
+    assert moved == [str(dest / "Cool Mod-123-1-0.7z")] and (dest / "Cool Mod-123-1-0.7z").read_bytes() == b"A" * 200
+    assert not new.exists() and (dl / "old.zip").exists() and (dl / "notes.txt").exists()
+    assert w.poll() == []
+    assert not w.expired
+    clock[0] += 700
+    assert w.expired
+    assert dlwatch.is_archive("a.RAR") and not dlwatch.is_archive("a.rar.part") and not dlwatch.is_archive("a.exe")
+
+
+def test_manual_download_is_offered_for_one_click_install_when_back_in_the_app(monkeypatch, tmp_path):
+    import os
+    from types import SimpleNamespace
+    from decknxmods import app as appmod, dlwatch
+    from decknxmods.ui import base
+    dl = tmp_path / "Downloads"
+    dl.mkdir()
+    g = SimpleNamespace(id="w3", name="W3")
+    clock = [1000.0]
+    w = dlwatch.DownloadWatcher(str(dl), str(tmp_path / "dest"), g, {"mod_id": 7, "name": "Cool"}, 600, now=lambda: clock[0])
+    (dl / "cool.zip").write_bytes(b"z" * 50)
+    os.utime(dl / "cool.zip", (900, 900))
+    toasts, offered, submitted, dialogs = [], [], [], []
+    focused = [False]
+    fake = SimpleNamespace(dl_watch=w, _watch_poll=0.0, pending_manual=[], toast=lambda t, *a, **k: toasts.append(t),
+                           stack=[SimpleNamespace(overlay=False)],
+                           pg=SimpleNamespace(key=SimpleNamespace(get_focused=lambda: focused[0])),
+                           downloads=SimpleNamespace(submit=lambda t: submitted.append(t)),
+                           offer_install=lambda *a: offered.append(a))
+    appmod.App._poll_manual_downloads(fake, 3.0)                         # first sighting
+    clock[0] += 5
+    appmod.App._poll_manual_downloads(fake, 3.0)                         # complete: moved, but the user is in the browser
+    assert fake.pending_manual and not offered and any("cool.zip" in t for t in toasts)
+    focused[0] = True                                                    # back in DeckNxMods
+    appmod.App._poll_manual_downloads(fake, 3.0)
+    assert len(offered) == 1 and offered[0][2].endswith("cool.zip") and not fake.pending_manual
+    monkeypatch.setattr(base, "confirm", lambda app, title, text, on_yes, yes="Yes", no="No": dialogs.append((title, yes, on_yes)))
+    appmod.App.offer_install(fake, g, {"mod_id": 7, "name": "Cool"}, offered[0][2])
+    assert dialogs[0][1] == "Install"
+    dialogs[0][2]()                                                      # one click
+    t = submitted[0]
+    assert t.local_path.endswith("cool.zip") and t.mod_id == 7 and t.game is g and t.name == "Cool"
+
+
+# ------------------------------------------------------------------ error reports
+def test_sanitize_log_for_report_removes_every_private_value(monkeypatch):
+    from decknxmods import log, report
+    key = "Zk9xQ2xhbWVLZXlGb3JUZXN0aW5nT25seTEyMzQ1Njc4OTA=="
+    monkeypatch.setattr(log, "_secrets", {key, "ghp_" + "a1B2" * 9})
+    monkeypatch.setattr(log, "_identities", {"NaxsiuTv"})
+    monkeypatch.setattr(report.os.path, "expanduser", lambda p: "/home/deck" if p == "~" else p)
+    raw = "\n".join([
+        f"GET /v1/users/validate.json apikey: {key}",
+        f"Authorization: Bearer abcdef.ghijkl-mnop_qrst",
+        "headers={'apikey': 'SomeOtherKeyValue123', 'Authorization': 'Basic dXNlcjpwYXNz'}",
+        "token=shortTok123 password: hunter2 secret = s3cr3t",
+        "unregistered long: A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0",
+        "github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz and ghp_abcdefghijklmnopqrstuvwxyz012345",
+        "nxm://skyrimspecialedition/mods/12/files/34?key=XyZ_-9aB&expires=1699999999&user_id=4242",
+        "GET https://api.nexusmods.com/v1/games/x/mods/1/files/2/download_link.json?key=QQQ111&expires=1700000000",
+        "/home/deck/.local/share/DeckNxMods/logs/decknxmods.log and /home/bob/Documents/x /var/home/amy/y",
+        r"C:\Users\Naxsiu\AppData\Local\Temp\x and C:/Users/Jane Doe/Desktop",
+        "/home/deck/.local/share/Steam/userdata/12345678/config/grid/1p.png",
+        r"C:\Program Files (x86)\Steam\userdata\87654321\config\shortcuts.vdf",
+        "steam id 76561198012345678 account NaxsiuTv logged in",
+        "Updated /home/deck/Games/mods/some-fairly-long-mod-folder-name-here/file.dll (kept)",
+    ])
+    out = report.sanitize_log_for_report(raw)
+    for leak in (key, "SomeOtherKeyValue123", "dXNlcjpwYXNz", "shortTok123", "hunter2", "s3cr3t",
+                 "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0", "github_pat_11ABCDEFG", "ghp_abcdefgh",
+                 "XyZ_-9aB", "1699999999", "4242", "QQQ111", "1700000000", "bob", "amy", "Naxsiu", "Jane Doe",
+                 "12345678", "87654321", "76561198012345678", "NaxsiuTv", "/home/deck", "abcdef.ghijkl"):
+        assert leak not in out, leak
+    assert out.count("[REDACTED_KEY]") >= 8
+    assert "key=[REDACTED]&expires=[REDACTED]&user_id=[REDACTED]" in out
+    assert "?key=[REDACTED]&expires=[REDACTED]" in out
+    assert "~/.local/share/DeckNxMods/logs/decknxmods.log" in out and "~/Documents/x" in out and "~/y" in out
+    assert "~/AppData" in out and "~/Desktop" in out
+    assert "userdata/[REDACTED_ID]/config/grid/1p.png" in out and "userdata/[REDACTED_ID]" in out
+    assert "<account> logged in" in out
+    assert "some-fairly-long-mod-folder-name-here/file.dll" in out         # ordinary paths are not mistaken for keys
+    assert report.sanitize_log_for_report(out) == out                      # idempotent
+    assert report.sanitize_log_for_report(None) == "" and report.sanitize_log_for_report("") == ""
+
+
+def test_report_goes_to_clipboard_file_and_a_short_github_url(monkeypatch, tmp_path):
+    from urllib.parse import urlparse, parse_qs
+    from decknxmods import log, report
+    key = "TopSecretKeyValueForTests1234567890AbCdEf=="
+    monkeypatch.setattr(log, "_secrets", {key})
+    lines = [f"2026-01-01 10:00:{i % 60:02d} INFO line {i} apikey: {key} /home/deck/x userdata/555/config" for i in range(300)]
+    monkeypatch.setattr(log, "tail", lambda n=60: lines[-n:])
+    clip = []
+    info = report.prepare(f"Boom {key} in /home/deck/app", lambda t: clip.append(t) or True, str(tmp_path))
+    assert clip == [info["text"]] and info["copied"] is True
+    assert (tmp_path / "DeckNxMods-error-report.txt").read_text(encoding="utf-8") == info["text"]
+    assert info["text"].count("INFO line") == report.LOG_LINES == 100
+    assert key not in info["text"] and "555" not in info["text"] and "/home/deck" not in info["text"]
+    assert "DeckNxMods 0.5." in info["text"] and "Python" in info["text"] and "Boom" in info["text"]
+    url = info["url"]
+    assert url.startswith("https://github.com/NaxsiuTv/deck-nx-mods/issues/new?title=") and len(url) <= 3800
+    q = parse_qs(urlparse(url).query)
+    body = q["body"][0]
+    assert "clipboard" in body and "Ctrl+V" in body and "DeckNxMods-error-report.txt" in body
+    assert "older lines cut" in body and "line 299" in body and "line 0 " not in body    # newest lines survive the cut
+    assert key not in url and "TopSecret" not in url
+    assert q["title"][0].startswith("Error report: Boom")
+    # no clipboard available: the note says so instead of promising Ctrl+V
+    info2 = report.prepare("x", lambda t: False, str(tmp_path))
+    assert info2["copied"] is False and "Ctrl%2BV" not in info2["url"]
+
+
+def test_app_report_error_flow_and_entry_points(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from decknxmods import app as appmod, log, report
+    from decknxmods.ui import base
+    monkeypatch.setattr(log, "_secrets", {"ReallySecretApiKeyValue1234567890"})
+    monkeypatch.setattr(log, "tail", lambda n=60: ["ok line apikey: ReallySecretApiKeyValue1234567890"])
+    monkeypatch.setattr(report, "save_report", lambda text, directory=None: str(tmp_path / "r.txt"))
+    clip, opened, dialogs = [], [], []
+    monkeypatch.setattr(base, "write_clipboard", lambda t: clip.append(t) or True)
+    monkeypatch.setattr(base, "message", lambda app, title, text, then=None: dialogs.append((title, text)))
+    fake = SimpleNamespace(last_error="Something went wrong (KeyError: 'x')", toast=lambda *a, **k: None,
+                           open_external=lambda u: opened.append(u) or True)
+    appmod.App.report_error(fake)
+    assert clip and "ReallySecret" not in clip[0] and "KeyError" in clip[0]
+    assert opened and opened[0].startswith("https://github.com/NaxsiuTv/deck-nx-mods/issues/new")
+    assert dialogs[0][0] == "Report Error to GitHub" and "clipboard" in dialogs[0][1]
+    # crash-type errors offer it (throttled), controller friendly
+    shown = []
+    monkeypatch.setattr(base, "confirm", lambda app, title, text, on_yes, yes="Yes", no="No": shown.append((yes, no)))
+    fake2 = SimpleNamespace(_report_offered=0.0, report_error=lambda e: None)
+    appmod.App.offer_report(fake2, "Closed a screen that failed to draw (X)")
+    appmod.App.offer_report(fake2, "again")
+    assert shown == [("Report Error to GitHub", "Dismiss")]
+    # tapping an error toast reports it
+    import pygame
+    reported = []
+    fake3 = SimpleNamespace(_toast_hits=[(pygame.Rect(10, 10, 100, 40), "boom")], toasts=[("boom", "error", 9e9)],
+                            report_error=lambda t: reported.append(t))
+    assert appmod.App._tap_error_toast(fake3, (20, 20)) is True and reported == ["boom"] and not fake3.toasts
+    assert appmod.App._tap_error_toast(fake3, (500, 500)) is False
+    fake4 = SimpleNamespace(toasts=[], last_error="")
+    appmod.App.toast(fake4, "bad thing", "error")
+    appmod.App.toast(fake4, "fine", "info")
+    assert fake4.last_error == "bad thing"
+
+
+def test_settings_diagnostics_has_report_error_to_github(monkeypatch):
+    screens, scr, app = _settings_screen(monkeypatch)
+    diag = dict(scr.categories())["Diagnostics"]
+    opt = next(o for o in diag if o["label"] == "Report Error to GitHub")
+    opt["fn"]()
+    app.report_error.assert_called_once_with()

@@ -24,6 +24,14 @@ def register_secret(value: str) -> None:
 _identities: set[str] = set()
 
 
+def secrets() -> list[str]:
+    return list(_secrets)
+
+
+def identities() -> list[str]:
+    return list(_identities)
+
+
 def register_identity(value: str) -> None:
     """Names (e.g. the Nexus account name) that must not appear in exported reports."""
     if value and len(value) >= 3:

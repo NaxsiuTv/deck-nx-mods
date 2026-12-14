@@ -50,18 +50,11 @@ def start_download(app, game, task) -> None:
                 "manually (MENU > Edit game profile).")
         return
 
-    def go():
-        app.downloads.submit(task)
-        app.toast(f"Downloading: {task.file_name or task.name}", "info")
-
-    if not s.nexus_premium:
-        confirm(app, "Free account",
-                "Nexus Mods only allows direct downloads from apps for Premium accounts. With a Free account, "
-                "download the archive in a browser (or use the \"Mod Manager Download\" button - the nxm:// link "
-                "opens DeckNxMods) and install it from the \"Downloaded\" tab.\n\nTry downloading anyway?",
-                go, yes="Try anyway", no="Cancel")
+    if not s.nexus_premium:                       # Free: the mod page in a real browser + watch ~/Downloads
+        app.open_mod_files_page(game, {"mod_id": task.mod_id, "name": task.name, "thumbnail": task.thumbnail})
         return
-    go()
+    app.downloads.submit(task)
+    app.toast(f"Downloading: {task.file_name or task.name}", "info")
 
 
 class ScrollGrid:
@@ -519,7 +512,20 @@ class ModDetailScreen(Screen):
         if not any(f["file_id"] == self.file_id for f in self.visible_files):
             self._pick_default()
 
+    @property
+    def is_free(self) -> bool:
+        return not self.app.settings.nexus_premium
+
+    def open_files_tab(self) -> None:
+        """Free account: the Files tab of this mod in a full browser; "Mod Manager Download" there is handed to the
+        running DeckNxMods (nxm://), and a Manual Download in ~/Downloads is picked up by the watcher."""
+        self.app.open_mod_files_page(self.game, self.mod)
+        self.app.toast("On the page click \"Mod Manager Download\" (or Manual Download)", "info", 6)
+
     def download_chosen(self) -> None:
+        if self.is_free:
+            self.open_files_tab()
+            return
         f = self.chosen
         if f:
             self.download(f)
@@ -609,8 +615,10 @@ class ModDetailScreen(Screen):
         gfx.rrect(surf, gfx.ACCENT_DIM if fl else gfx.ACCENT, dl, 14)
         if fl:
             gfx.focus_ring(surf, dl, self.t, 14)
-        gfx.text(surf, "Download & Install", (dl.centerx, dl.y + 24), 26, (255, 255, 255), bold=True, anchor="center")
-        sub = (f"{f['name']}  |  {vtag(f['version'])}" + (f"  |  {human_size(f['size'])}" if f.get("size") else "") if f
+        gfx.text(surf, "Download from Mod Page" if self.is_free else "Download & Install", (dl.centerx, dl.y + 24), 26,
+                 (255, 255, 255), bold=True, anchor="center")
+        sub = ("Opens the Files tab in your browser - use Mod Manager Download" if self.is_free else
+               f"{f['name']}  |  {vtag(f['version'])}" + (f"  |  {human_size(f['size'])}" if f.get("size") else "") if f
                else ("Loading files..." if self.files_loading else "No files available"))
         gfx.text(surf, sub, (dl.centerx, dl.y + 50), 14, (255, 220, 245), anchor="center", max_w=dl.w - 40)
         self.add_hit(dl, lambda: (setattr(self, "focus", "dl"), self.download_chosen()))
@@ -925,6 +933,9 @@ class SettingsScreen(Screen):
                      desc="Show the button hints (A / B / X / Y) in the bar at the bottom of each screen."),
             ]),
             ("Diagnostics", [
+                dict(kind="button", label="Report Error to GitHub", button="Report", fn=self.report_github,
+                     desc="Cleans the last log lines of your API key, account name, home folder and Steam ID, copies "
+                          "them to the clipboard and opens a pre-filled GitHub issue in your browser."),
                 dict(kind="button", label="Report a problem", button="Open", fn=self.report,
                      desc="Review the diagnostic report and export anonymized logs to ~/Downloads."),
                 dict(kind="button", label="Steam libraries", value=str(len(self.app.library_paths())),
@@ -1175,6 +1186,9 @@ class SettingsScreen(Screen):
             st.save()
 
         run_async(self.app, self.app.client.preferences, ok, lambda e: log.warning("preferences: %s", e))
+
+    def report_github(self):
+        self.app.report_error()
 
     def report(self):
         from .extra import ReportScreen
