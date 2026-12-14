@@ -3,6 +3,15 @@
 All notable changes to DeckNxMods, newest first. Download releases from the
 [Releases](https://github.com/NaxsiuTv/deck-nx-mods/releases) page.
 
+## New in 0.5.13.10
+
+- **New setting: Settings > Downloads & Storage > After browser download** - what happens once DeckNxMods catches the
+  download of a mod you opened from the app (the `nxm://` link or a finished file in `~/Downloads`):
+  - **Close browser** (default) - closes the browser DeckNxMods started (never one that was already open) and brings
+    DeckNxMods back to the front;
+  - **Switch to app** - keeps the browser in the background and brings DeckNxMods to the front;
+  - **Stay in browser** - changes nothing, handy when downloading several mods at once.
+
 ## New in 0.5.13.9
 
 - **Touch works in the Gaming Mode browser** - Firefox is started with `MOZ_USE_XINPUT2=1` (Flatpak and system

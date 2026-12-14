@@ -110,6 +110,7 @@ DISK_SAFETY_STEPS_GB = [0, 1, 2, 5, 10, 20]
 DOWNLOAD_AHEAD_STEPS = [1, 2, 3, 5]
 TOUCH_SPEEDS = [0.75, 1.0, 1.5, 2.0]
 ADULT_MODES = ["hide", "profile", "show"]
+AFTER_BROWSER_MODES = ["close", "focus", "stay"]      # what happens to the windows once a browser download is caught
 DEFAULT_REPO = "NaxsiuTv/deck-nx-mods"
 DEFAULT_HIDDEN_APPIDS = ("230410", "1085660", "1172470", "578080", "730", "570", "359550", "2073850", "2767030")
 
@@ -118,6 +119,7 @@ DEFAULT_HIDDEN_APPIDS = ("230410", "1085660", "1172470", "578080", "730", "570",
 class Settings:
     api_key: str = ""
     adult_mode: str = "hide"                 # hide | profile (follow Nexus account) | show
+    after_browser: str = "close"             # close (browser) | focus (switch to the app) | stay (in the browser)
     nexus_adult: bool | None = None          # "Adult content" preference fetched from the Nexus profile
     keep_archives: bool = True
     downloads_dir: str = ""
@@ -169,6 +171,8 @@ class Settings:
             s.touch_speed = 1.0
         if s.adult_mode not in ADULT_MODES:
             s.adult_mode = "hide"
+        if s.after_browser not in AFTER_BROWSER_MODES:
+            s.after_browser = "close"
         return s
 
     def save(self) -> None:

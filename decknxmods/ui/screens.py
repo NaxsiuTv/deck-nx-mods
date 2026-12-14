@@ -905,6 +905,13 @@ class SettingsScreen(Screen):
                      get=lambda: s.min_free_gb, set=lambda v: self.put("min_free_gb", v),
                      fmt=lambda v: "Off" if v == 0 else f"{v} GB free",
                      desc="Blocks a download or install if less than this much free space would be left."),
+                dict(kind="cycle", label="After browser download", values=list(config.AFTER_BROWSER_MODES),
+                     get=lambda: s.after_browser, set=lambda v: self.put("after_browser", v),
+                     fmt=lambda v: {"close": "Close browser", "focus": "Switch to app",
+                                    "stay": "Stay in browser"}[v],
+                     desc="Free accounts: what happens when DeckNxMods catches the download (the nxm:// link or a "
+                          "file in ~/Downloads). Close browser also returns to the app; Stay in browser is handy "
+                          "when downloading several mods at once."),
                 dict(kind="toggle", label="Keep downloaded archives", get=lambda: s.keep_archives,
                      set=lambda v: self.put("keep_archives", v),
                      desc="Keep the .zip/.7z/.rar files after installing (lets you reinstall without downloading)."),

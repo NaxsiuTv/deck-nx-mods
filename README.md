@@ -40,7 +40,8 @@ built-in controls, any number of external pads, or the touch screen alone.
 - **Steam** - Steam libraries are detected automatically, including the SD card.
 - **Free accounts** - **Download from Mod Page** opens the mod's Files tab in a full browser (also from Gaming Mode);
   "Mod Manager Download" there is handed to the running app (`nxm://`), and a Manual Download in `~/Downloads` is
-  picked up and offered for installation.
+  picked up and offered for installation. *Settings > Downloads & Storage > After browser download* decides whether the
+  browser is then closed, left in the background (and the app brought back) or left alone.
 - **`nxm://` links** - "Mod Manager Download" on Nexus hands the file to the already running app and installs it.
 - **Error reports** - **Report Error to GitHub** (on an error toast and in *Settings > Diagnostics*) copies a cleaned
   report (no API key, account name, home folder or Steam ID) to the clipboard and opens a pre-filled GitHub issue.

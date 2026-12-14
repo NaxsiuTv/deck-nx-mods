@@ -426,8 +426,29 @@ class App:
                 self.wait_screen = BrowserWaitScreen(self, game, mod, url)
                 self.push(self.wait_screen)
 
+    def after_browser_download(self) -> None:
+        """Apply the "After browser download" setting (close the browser / switch to the app / stay) - in the
+        background, and only when DeckNxMods itself opened a browser for this download."""
+        mode = getattr(self.settings, "after_browser", "close")
+        launch = browser.last_launch()
+        if mode == "stay" or launch is None or time.time() - launch.at > browser.LAUNCH_VALID_SECONDS:
+            return
+        try:
+            win = self.pg.display.get_wm_info().get("window")
+        except Exception:  # noqa: BLE001
+            win = None
+        threading.Thread(target=self._after_browser_work, args=(mode, win), daemon=True).start()
+
+    @staticmethod
+    def _after_browser_work(mode: str, win) -> None:
+        try:
+            log.info("After browser download (%s): %s", mode, browser.after_download(mode, win))
+        except Exception as e:  # noqa: BLE001 - window juggling must never break a download
+            log.warning("After browser download failed: %s", e)
+
     def wait_captured(self, game) -> None:
         """The nxm:// link or a manual download arrived: close the waiting screen and show the Downloads tab."""
+        self.after_browser_download()
         ws, self.wait_screen = self.wait_screen, None
         if ws is None or ws not in self.stack:
             return

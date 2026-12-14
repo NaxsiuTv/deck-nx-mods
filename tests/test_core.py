@@ -2769,9 +2769,10 @@ def test_four_part_release_versions_compare_correctly():
     assert not n("0.5.13", "0.5.13.1") and not n("0.5.13.1", "0.5.13.1") and not n("v0.5.13.0", "0.5.13")
 
 
-def test_version_is_0_5_13_9():
-    from decknxmods import __version__
-    assert __version__ == "0.5.13.9"
+def test_version_is_0_5_13_10():
+    from decknxmods import __version__, updates
+    assert __version__ == "0.5.13.10"
+    assert updates.is_newer_release("v0.5.13.10", "0.5.13.9") and not updates.is_newer_release("0.5.13.9", "0.5.13.10")
 
 
 def _home_for_layout(update: bool, scale: float = 1.0):
@@ -3841,7 +3842,8 @@ def test_waiting_screen_closes_and_shows_downloads_when_a_download_is_caught(mon
     monkeypatch.setattr(gamescreen, "GameScreen", FakeGame)
     g = scr.game
     home, gs, detail = SimpleNamespace(on_resume=lambda: None), FakeGame(g), SimpleNamespace(on_resume=lambda: None)
-    fake = SimpleNamespace(wait_screen=scr, stack=[home, gs, detail, scr], inputs=SimpleNamespace(reset=lambda: None))
+    fake = SimpleNamespace(wait_screen=scr, stack=[home, gs, detail, scr], inputs=SimpleNamespace(reset=lambda: None),
+                           after_browser_download=lambda: None)
     appmod.App.wait_captured(fake, g)
     assert fake.stack == [home, gs] and gs.tab == "local" and gs.resumed == 1 and fake.wait_screen is None
     appmod.App.wait_captured(fake, g)                                     # nothing waiting any more: harmless
@@ -3876,3 +3878,184 @@ def test_install_script_restarts_steam_without_asking():
     assert "ASSUME_YES" not in block                                      # --yes and interactive runs behave the same
     if shutil.which("bash"):
         assert subprocess.run(["bash", "-n", str(path)], capture_output=True).returncode == 0
+
+
+# ------------------------------------------------------------------ v0.5.13.10: After browser download
+def _launch(browser, name="org.mozilla.firefox", ours=True, proc=None):
+    browser._last = browser.Launch(name, ours, proc)
+    return browser._last
+
+
+def test_after_browser_setting_default_validation_and_tile(monkeypatch, tmp_path):
+    import json
+    from decknxmods import config
+    assert config.Settings().after_browser == "close" and config.AFTER_BROWSER_MODES == ["close", "focus", "stay"]
+    monkeypatch.setattr(config, "SETTINGS_FILE", str(tmp_path / "settings.json"))
+    monkeypatch.setattr(config, "CONFIG_DIR", str(tmp_path))
+    (tmp_path / "settings.json").write_text(json.dumps({"after_browser": "focus"}))
+    assert config.Settings.load().after_browser == "focus"                 # persisted in settings.json
+    (tmp_path / "settings.json").write_text(json.dumps({"after_browser": "explode"}))
+    assert config.Settings.load().after_browser == "close"                 # junk falls back to the default
+    s = config.Settings()
+    s.after_browser = "stay"
+    s.save()
+    assert json.loads((tmp_path / "settings.json").read_text())["after_browser"] == "stay"
+    screens, scr, app = _settings_screen(monkeypatch)
+    opt = next(o for o in dict(scr.categories())["Downloads & Storage"] if o["label"] == "After browser download")
+    assert opt["values"] == ["close", "focus", "stay"] and opt["get"]() == "close"
+    assert [opt["fmt"](v) for v in opt["values"]] == ["Close browser", "Switch to app", "Stay in browser"]
+    opt["set"]("focus")
+    assert app.settings.after_browser == "focus"
+
+
+def test_after_download_modes_close_focus_and_stay(monkeypatch):
+    from decknxmods import browser
+    calls = []
+    monkeypatch.setattr(browser, "close_launched", lambda *a, **k: calls.append("close") or True)
+    monkeypatch.setattr(browser, "raise_window", lambda win, *a, **k: calls.append(("focus", win)) or True)
+    monkeypatch.setattr(browser.time, "sleep", lambda s: None)
+    _launch(browser)
+    assert browser.after_download("close", 4242) == ["close", "focus"] and calls == ["close", ("focus", 4242)]
+    calls.clear()
+    assert browser.after_download("focus", 4242) == ["focus"] and calls == [("focus", 4242)]   # browser left running
+    calls.clear()
+    assert browser.after_download("stay", 4242) == [] and calls == []                        # nothing switched or closed
+    assert browser.after_download("bogus", 4242) == ["close", "focus"]                       # unknown value = default
+    browser._last = None                                                                      # no browser opened by the app
+    calls.clear()
+    assert browser.after_download("close", 4242) == [] and browser.after_download("focus", 4242) == [] and calls == []
+    _launch(browser).at -= browser.LAUNCH_VALID_SECONDS + 5                                  # a stale launch is ignored
+    assert browser.after_download("close", 4242) == [] and calls == []
+    browser._last = None
+
+
+def test_app_applies_the_setting_in_the_background_only_for_a_browser_it_opened(monkeypatch):
+    from types import SimpleNamespace
+    from decknxmods import app as appmod, browser
+    seen = []
+    monkeypatch.setattr(browser, "after_download", lambda mode, win: seen.append((mode, win)) or ["x"])
+
+    class Inline:
+        def __init__(self, target, args=(), daemon=None):
+            self.target, self.args = target, args
+
+        def start(self):
+            self.target(*self.args)
+    monkeypatch.setattr(appmod.threading, "Thread", Inline)
+    pg = SimpleNamespace(display=SimpleNamespace(get_wm_info=lambda: {"window": 777}))
+
+    def fake(mode):
+        return SimpleNamespace(settings=SimpleNamespace(after_browser=mode), pg=pg,
+                               _after_browser_work=appmod.App._after_browser_work)
+    for mode in ("close", "focus"):
+        _launch(browser)
+        seen.clear()
+        appmod.App.after_browser_download(fake(mode))
+        assert seen == [(mode, 777)], mode
+    seen.clear()
+    _launch(browser)
+    appmod.App.after_browser_download(fake("stay"))
+    assert seen == []                                                       # stay: not even started
+    browser._last = None
+    appmod.App.after_browser_download(fake("close"))
+    assert seen == []                                                       # no browser of ours: nothing to do
+
+
+def test_all_three_modes_fire_when_a_download_is_caught(monkeypatch):
+    """The capture paths (nxm link, file in ~/Downloads) call wait_captured, which applies the setting."""
+    import inspect
+    from types import SimpleNamespace
+    from decknxmods import app as appmod
+    src = inspect.getsource(appmod.App.wait_captured)
+    assert src.index("self.after_browser_download()") < src.index("ws, self.wait_screen")
+    assert inspect.getsource(appmod.App).count("self.wait_captured(") == 2     # nxm:// and ~/Downloads
+    for mode in ("close", "focus", "stay"):
+        fake = SimpleNamespace(wait_screen=None, stack=[], after_browser_download=lambda m=mode: hits.append(m))
+        hits = []
+        appmod.App.wait_captured(fake, object())
+        assert hits == [mode]
+
+
+def test_close_launched_only_closes_a_browser_we_started(monkeypatch):
+    from decknxmods import browser
+
+    class R:
+        def __init__(self, rc):
+            self.returncode = rc
+
+    def tools(rc):
+        cmds = []
+
+        def run(cmd, **kw):
+            cmds.append(cmd)
+            return R(rc)
+        return cmds, run
+    which_all = lambda n: "/usr/bin/" + n
+    # a browser that was already running before DeckNxMods opened a page is never touched
+    _launch(browser, ours=False)
+    cmds, run = tools(0)
+    assert browser.close_launched(run=run, which=which_all, x11=lambda *a: True) is False and cmds == []
+    # polite close through xdotool first
+    _launch(browser)
+    cmds, run = tools(0)
+    assert browser.close_launched(run=run, which=which_all, x11=lambda *a: False) is True
+    assert cmds == [["xdotool", "search", "--onlyvisible", "--class", "firefox", "windowquit"]]
+    assert browser.last_launch() is None                                    # ownership is consumed
+    # xdotool fails -> wmctrl; both fail -> X11 message; all fail -> flatpak kill
+    _launch(browser, name="com.google.Chrome")
+    seq = iter([R(1), R(1), R(1), R(1), R(0)])
+    cmds = []
+    run2 = lambda cmd, **kw: (cmds.append(cmd), next(seq))[1]
+    x11_calls = []
+    assert browser.close_launched(run=run2, which=which_all, x11=lambda *a: x11_calls.append(a) or False) is True
+    assert ["wmctrl", "-x", "-c", "Google-chrome"] in cmds and x11_calls == [("close", ("Google-chrome", "google-chrome"))]
+    assert cmds[-1] == ["flatpak", "kill", "com.google.Chrome"]
+    # system browser without any helper tool: the process we started is ended
+    ended = []
+    proc = type("P", (), {"poll": lambda self: None, "terminate": lambda self: ended.append(1)})()
+    _launch(browser, name="firefox", proc=proc)
+    assert browser.close_launched(run=run, which=lambda n: None, x11=lambda *a: False) is True and ended == [1]
+
+
+def test_opening_a_page_remembers_whether_the_browser_was_ours(monkeypatch):
+    from decknxmods import browser
+    monkeypatch.setattr(browser, "_activate_async", lambda n: None)
+    monkeypatch.setattr(browser.subprocess, "Popen", lambda *a, **k: "PROC")
+    monkeypatch.setattr(browser.shutil, "which", _fake_which({"firefox"}))
+    monkeypatch.setattr(browser, "flatpak_installed", lambda a: False)
+    state = {"running": False}
+    monkeypatch.setattr(browser, "window_exists", lambda name: state["running"])
+    browser._last = None
+    browser.open_external("https://x")                                       # nothing was running: ours
+    assert browser.last_launch().we_started is True and browser.last_launch().proc == "PROC"
+    state["running"] = True
+    browser.open_external("https://x")                                       # still the browser WE started: stays ours
+    assert browser.last_launch().we_started is True
+    browser._last = None
+    browser.open_external("https://x")                                       # the user's own, already open browser
+    assert browser.last_launch().we_started is False
+    state["running"] = None                                                  # cannot tell: be careful, never close
+    browser._last = None
+    browser.open_external("https://x")
+    assert browser.last_launch().we_started is False
+    browser._last = None
+
+
+def test_raise_window_tries_xdotool_wmctrl_then_x11(monkeypatch):
+    from decknxmods import browser
+
+    class R:
+        def __init__(self, rc):
+            self.returncode = rc
+    cmds = []
+    seq = iter([R(1), R(0)])
+    run = lambda cmd, **kw: (cmds.append(cmd), next(seq))[1]
+    assert browser.raise_window(31457280, run=run, which=lambda n: "/x/" + n, x11=lambda *a: False,
+                                sleep=lambda s: None) is True
+    assert cmds == [["xdotool", "windowactivate", "31457280"], ["wmctrl", "-i", "-a", hex(31457280)]]
+    got = []
+    assert browser.raise_window(99, run=run, which=lambda n: None, x11=lambda *a: got.append(a) or True) is True
+    assert got == [("activate", (), 99)]
+    assert browser.raise_window(None) is False and browser.raise_window(0) is False
+    assert browser.raise_window(5, tries=2, run=run, which=lambda n: None, x11=lambda *a: False,
+                                sleep=lambda s: None) is False
