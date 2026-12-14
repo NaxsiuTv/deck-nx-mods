@@ -2769,10 +2769,10 @@ def test_four_part_release_versions_compare_correctly():
     assert not n("0.5.13", "0.5.13.1") and not n("0.5.13.1", "0.5.13.1") and not n("v0.5.13.0", "0.5.13")
 
 
-def test_version_is_0_5_13_10():
+def test_version_is_0_5_13_11():
     from decknxmods import __version__, updates
-    assert __version__ == "0.5.13.10"
-    assert updates.is_newer_release("v0.5.13.10", "0.5.13.9") and not updates.is_newer_release("0.5.13.9", "0.5.13.10")
+    assert __version__ == "0.5.13.11"
+    assert updates.is_newer_release("v0.5.13.11", "0.5.13.10") and not updates.is_newer_release("0.5.13.10", "0.5.13.11")
 
 
 def _home_for_layout(update: bool, scale: float = 1.0):
@@ -3671,7 +3671,8 @@ def test_app_report_error_flow_and_entry_points(monkeypatch, tmp_path):
     appmod.App.report_error(fake)
     assert clip and "ReallySecret" not in clip[0] and "KeyError" in clip[0]
     assert opened and opened[0].startswith("https://github.com/NaxsiuTv/deck-nx-mods/issues/new")
-    assert dialogs[0][0] == "Report Error to GitHub" and "clipboard" in dialogs[0][1]
+    assert dialogs[0][0] == "Report Error (Save Log & GitHub)" and "clipboard" in dialogs[0][1]
+    assert "Already saved to" in dialogs[0][1] and "r.txt" in dialogs[0][1] and "do not need a GitHub account" in dialogs[0][1]
     # crash-type errors offer it (throttled), controller friendly
     shown = []
     monkeypatch.setattr(base, "confirm", lambda app, title, text, on_yes, yes="Yes", no="No": shown.append((yes, no)))
@@ -3695,7 +3696,8 @@ def test_app_report_error_flow_and_entry_points(monkeypatch, tmp_path):
 def test_settings_diagnostics_has_report_error_to_github(monkeypatch):
     screens, scr, app = _settings_screen(monkeypatch)
     diag = dict(scr.categories())["Diagnostics"]
-    opt = next(o for o in diag if o["label"] == "Report Error to GitHub")
+    opt = next(o for o in diag if o["label"] == "Report Error (Save Log & GitHub)")
+    assert "DeckNxMods-error-report.txt" in opt["desc"] and "No GitHub account needed" in opt["desc"]
     opt["fn"]()
     app.report_error.assert_called_once_with()
 
@@ -3842,7 +3844,8 @@ def test_waiting_screen_closes_and_shows_downloads_when_a_download_is_caught(mon
     monkeypatch.setattr(gamescreen, "GameScreen", FakeGame)
     g = scr.game
     home, gs, detail = SimpleNamespace(on_resume=lambda: None), FakeGame(g), SimpleNamespace(on_resume=lambda: None)
-    fake = SimpleNamespace(wait_screen=scr, stack=[home, gs, detail, scr], inputs=SimpleNamespace(reset=lambda: None),
+    fake = SimpleNamespace(wait_screen=scr, wait_source=None, stack=[home, gs, detail, scr],
+                           inputs=SimpleNamespace(reset=lambda: None),
                            after_browser_download=lambda: None)
     appmod.App.wait_captured(fake, g)
     assert fake.stack == [home, gs] and gs.tab == "local" and gs.resumed == 1 and fake.wait_screen is None
@@ -3970,7 +3973,8 @@ def test_all_three_modes_fire_when_a_download_is_caught(monkeypatch):
     assert src.index("self.after_browser_download()") < src.index("ws, self.wait_screen")
     assert inspect.getsource(appmod.App).count("self.wait_captured(") == 2     # nxm:// and ~/Downloads
     for mode in ("close", "focus", "stay"):
-        fake = SimpleNamespace(wait_screen=None, stack=[], after_browser_download=lambda m=mode: hits.append(m))
+        fake = SimpleNamespace(wait_screen=None, wait_source=None, stack=[],
+                               after_browser_download=lambda m=mode: hits.append(m))
         hits = []
         appmod.App.wait_captured(fake, object())
         assert hits == [mode]
@@ -4012,9 +4016,11 @@ def test_close_launched_only_closes_a_browser_we_started(monkeypatch):
     assert cmds[-1] == ["flatpak", "kill", "com.google.Chrome"]
     # system browser without any helper tool: the process we started is ended
     ended = []
-    proc = type("P", (), {"poll": lambda self: None, "terminate": lambda self: ended.append(1)})()
+    proc = type("P", (), {"poll": lambda self: None, "terminate": lambda self: ended.append("term"),
+                          "kill": lambda self: ended.append("kill")})()
     _launch(browser, name="firefox", proc=proc)
-    assert browser.close_launched(run=run, which=lambda n: None, x11=lambda *a: False) is True and ended == [1]
+    assert browser.close_launched(run=run, which=lambda n: None, x11=lambda *a: False,
+                                  sleep=lambda s: None) is True and ended == ["term", "kill"]
 
 
 def test_opening_a_page_remembers_whether_the_browser_was_ours(monkeypatch):
@@ -4059,3 +4065,302 @@ def test_raise_window_tries_xdotool_wmctrl_then_x11(monkeypatch):
     assert browser.raise_window(None) is False and browser.raise_window(0) is False
     assert browser.raise_window(5, tries=2, run=run, which=lambda n: None, x11=lambda *a: False,
                                 sleep=lambda s: None) is False
+
+
+# ------------------------------------------------------------------ v0.5.13.11
+def _which_only(*names):
+    return lambda n: "/usr/bin/" + n if n in names else None
+
+
+def test_wayland_detection_and_touch_flags_for_firefox(monkeypatch):
+    from decknxmods import browser
+    assert browser.is_wayland({"WAYLAND_DISPLAY": "wayland-0"}, gamescope=lambda: False)
+    assert browser.is_wayland({"XDG_SESSION_TYPE": "wayland"}, gamescope=lambda: False)
+    assert browser.is_wayland({}, gamescope=lambda: True)                                  # gamescope is running
+    assert not browser.is_wayland({}, gamescope=lambda: False)
+    monkeypatch.setattr(browser, "flatpak_installed", lambda a: a == "org.mozilla.firefox")
+    monkeypatch.setattr(browser.shutil, "which", _which_only("flatpak"))
+    argv, name = browser.browser_command("https://x", wayland=True)
+    assert name == "org.mozilla.firefox"
+    assert argv == ["flatpak", "run", "--env=MOZ_USE_XINPUT2=1", "--env=MOZ_ENABLE_WAYLAND=1", "org.mozilla.firefox",
+                    "--new-window", "https://x"]
+    argv, _ = browser.browser_command("https://x", wayland=False)                          # X11: as before
+    assert argv == ["flatpak", "run", "--env=MOZ_USE_XINPUT2=1", "org.mozilla.firefox", "https://x"]
+    monkeypatch.setattr(browser, "flatpak_installed", lambda a: False)
+    monkeypatch.setattr(browser.shutil, "which", _which_only("firefox"))
+    argv, name = browser.browser_command("https://x", wayland=True)
+    assert argv == ["firefox", "--new-window", "https://x"] and name == "firefox"
+    # the process environment carries the variables too
+    monkeypatch.setattr(browser, "is_wayland", lambda *a, **k: True)
+    env = browser._env("firefox")
+    assert env["MOZ_ENABLE_WAYLAND"] == "1" and env["MOZ_USE_XINPUT2"] == "1"
+    monkeypatch.setattr(browser, "is_wayland", lambda *a, **k: False)
+    assert "MOZ_ENABLE_WAYLAND" not in browser._env("firefox")
+
+
+def test_wayland_flags_for_chromium_family(monkeypatch):
+    from decknxmods import browser
+    want = ["--ozone-platform=wayland", "--enable-features=UseOzonePlatform", "--touch-events=enabled"]
+    for app_id in ("com.google.Chrome", "com.brave.Browser", "com.microsoft.Edge"):
+        monkeypatch.setattr(browser, "flatpak_installed", lambda a, app_id=app_id: a == app_id)
+        monkeypatch.setattr(browser.shutil, "which", _which_only("flatpak"))
+        argv, name = browser.browser_command("https://x", wayland=True)
+        assert name == app_id and argv == ["flatpak", "run", app_id, *want, "https://x"]
+        argv, _ = browser.browser_command("https://x", wayland=False)
+        assert argv == ["flatpak", "run", app_id, "--touch-events=enabled", "https://x"]
+    monkeypatch.setattr(browser, "flatpak_installed", lambda a: False)
+    for binary in ("google-chrome-stable", "brave-browser", "microsoft-edge-stable", "chromium"):
+        monkeypatch.setattr(browser.shutil, "which", _which_only(binary))
+        argv, name = browser.browser_command("https://x", wayland=True)
+        assert name == binary and argv == [binary, *want, "https://x"]
+    assert "MOZ_ENABLE_WAYLAND" not in browser._env("google-chrome-stable")
+
+
+def _fake_proc(alive_for=0):
+    """Process that stays alive for ``alive_for`` poll() calls (a stuck 'Close 2 tabs?' dialog = forever)."""
+    class P:
+        def __init__(self):
+            self.calls, self.log = 0, []
+
+        def poll(self):
+            self.calls += 1
+            return None if (alive_for is None or self.calls <= alive_for) else 0
+
+        def terminate(self):
+            self.log.append("term")
+
+        def kill(self):
+            self.log.append("kill")
+    return P()
+
+
+def _clock():
+    t = {"now": 0.0}
+    return (lambda: t["now"]), (lambda s: t.__setitem__("now", t["now"] + s))
+
+
+def test_close_browser_force_kills_after_the_grace_period(monkeypatch):
+    from decknxmods import browser
+    assert browser.CLOSE_GRACE_SECONDS == 1.5
+
+    class R:
+        returncode = 0
+    cmds = []
+    run = lambda cmd, **kw: (cmds.append(cmd), R())[1]
+    which = lambda n: "/usr/bin/" + n
+    # Flatpak Firefox blocked by "Close 2 tabs?": polite close sent, still running after 1.5 s -> flatpak kill
+    clock, sleep = _clock()
+    proc = _fake_proc(alive_for=None)
+    _launch(browser, proc=proc)
+    assert browser.close_launched(run=run, which=which, x11=lambda *a: False, sleep=sleep, clock=clock) is True
+    assert cmds[0][:2] == ["xdotool", "search"]                                            # polite first
+    assert ["flatpak", "kill", "org.mozilla.firefox"] in cmds and proc.log[:1] == ["term"]  # then hard
+    assert 1.5 <= clock() < 3                                                              # waited about the grace time
+    # system browser (no flatpak id): SIGTERM, then SIGKILL when it ignores it
+    cmds.clear()
+    clock, sleep = _clock()
+    proc = _fake_proc(alive_for=None)
+    _launch(browser, name="firefox", proc=proc)
+    assert browser.close_launched(run=run, which=which, x11=lambda *a: False, sleep=sleep, clock=clock) is True
+    assert proc.log == ["term", "kill"] and not any(c[0] == "flatpak" for c in cmds)
+    # the browser quits by itself during the grace period: nothing is killed
+    cmds.clear()
+    clock, sleep = _clock()
+    proc = _fake_proc(alive_for=3)
+    _launch(browser, name="firefox", proc=proc)
+    assert browser.close_launched(run=run, which=which, x11=lambda *a: False, sleep=sleep, clock=clock) is True
+    assert proc.log == [] and not any(c[0] == "flatpak" for c in cmds)
+    # a browser the user already had open is never killed
+    clock, sleep = _clock()
+    proc = _fake_proc(alive_for=None)
+    _launch(browser, ours=False, proc=proc)
+    assert browser.close_launched(run=run, which=which, x11=lambda *a: False, sleep=sleep, clock=clock) is False
+    assert proc.log == []
+    browser._last = None
+
+
+def test_running_browser_detection_uses_processes_too(tmp_path, monkeypatch):
+    from decknxmods import browser
+    for pid, comm in (("101", "bash"), ("202", "firefox"), ("x", "chrome")):
+        d = tmp_path / pid
+        d.mkdir()
+        (d / "comm").write_text(comm + "\n")
+    assert browser.process_running("org.mozilla.firefox", str(tmp_path)) is True
+    assert browser.process_running("com.brave.Browser", str(tmp_path)) is False
+    assert browser.process_running("firefox", str(tmp_path / "missing")) is None
+    monkeypatch.setattr(browser, "window_exists", lambda n: False)                         # native Wayland: invisible to X11
+    monkeypatch.setattr(browser, "process_running", lambda n, *a: True)
+    assert browser.browser_running("firefox") is True                                       # so it is NOT ours to close
+    monkeypatch.setattr(browser, "process_running", lambda n, *a: False)
+    assert browser.browser_running("firefox") is False
+    monkeypatch.setattr(browser, "window_exists", lambda n: None)
+    monkeypatch.setattr(browser, "process_running", lambda n, *a: None)
+    assert browser.browser_running("firefox") is None
+
+
+def _collection_stack(monkeypatch):
+    """home > GameScreen > CollectionScreen > ModDetailScreen > BrowserWaitScreen (Free account)."""
+    from types import SimpleNamespace
+    from decknxmods import app as appmod
+    from decknxmods.ui.collection import CollectionScreen
+    from decknxmods.ui.gamescreen import GameScreen
+    from decknxmods.ui.screens import ModDetailScreen
+    game = SimpleNamespace(id="witcher3", nexus_domain="witcher3")
+    home = SimpleNamespace(on_resume=lambda: None)
+    gs = GameScreen.__new__(GameScreen)
+    gs.game, gs.set_tab, gs.on_resume = game, lambda t: gs.__dict__.setdefault("tabs", []).append(t), lambda: None
+    coll = CollectionScreen.__new__(CollectionScreen)
+    resumed = []
+    coll.on_resume = lambda: resumed.append("collection")
+    detail = ModDetailScreen.__new__(ModDetailScreen)
+    detail.source_collection_screen = coll
+    detail.on_resume = lambda: resumed.append("detail")
+    wait = SimpleNamespace(mod={"mod_id": 5, "name": "Cool Mod"}, on_resume=lambda: resumed.append("wait"))
+    toasts = []
+    app = SimpleNamespace(wait_screen=wait, wait_source=None, stack=[home, gs, coll, detail, wait],
+                          inputs=SimpleNamespace(reset=lambda: None), after_browser_download=lambda: None,
+                          toast=lambda *a, **k: toasts.append(a), settings=SimpleNamespace(nexus_premium=False),
+                          open_external=lambda u: True, watch_manual_downloads=lambda g, m: None,
+                          push=lambda s: app.stack.append(s))
+    return appmod, app, game, home, gs, coll, detail, wait, resumed, toasts
+
+
+def test_free_download_from_a_collection_returns_to_the_collection(monkeypatch):
+    appmod, app, game, home, gs, coll, detail, wait, resumed, toasts = _collection_stack(monkeypatch)
+    app.wait_screen = None
+    app.stack = [home, gs, coll, detail]
+    appmod.App.open_mod_files_page(app, game, {"mod_id": 5, "name": "Cool Mod"})
+    assert app.wait_source is coll and type(app.stack[-1]).__name__ == "BrowserWaitScreen"   # context remembered
+    appmod.App.wait_captured(app, game)                                                      # nxm:// or ~/Downloads
+    assert app.stack == [home, gs, coll]                                                     # not left on the mod page
+    assert app.wait_source is None and app.wait_screen is None
+    assert resumed == ["collection"]
+    assert toasts and "Cool Mod" in toasts[-1][0] and "collection" in toasts[-1][0].lower()
+
+
+def test_free_download_from_a_plain_mod_page_still_shows_the_downloads_tab(monkeypatch):
+    appmod, app, game, home, gs, coll, detail, wait, resumed, toasts = _collection_stack(monkeypatch)
+    detail.source_collection_screen = None                                                   # opened from a mod list
+    app.stack = [home, gs, detail, wait]
+    appmod.App.wait_captured(app, game)
+    assert app.stack == [home, gs] and gs.tabs == ["local"] and toasts == []
+
+
+def test_collection_opens_mod_pages_with_their_source(monkeypatch):
+    import inspect
+    from decknxmods.ui import collection
+    from decknxmods.ui.screens import ModDetailScreen
+    assert "source_collection_screen=self" in inspect.getsource(collection.CollectionScreen.open_mod)
+    assert inspect.signature(ModDetailScreen.__init__).parameters["source_collection_screen"].default is None
+
+
+@pytest.fixture(autouse=True)
+def _no_real_release_page(monkeypatch):
+    """Tests never talk to github.com: the web "latest release" probe answers 404 (= inconclusive) unless a test
+    installs its own fake."""
+    import requests
+    monkeypatch.setattr(requests, "head", lambda *a, **k: _Redirect("", 404))
+
+
+# ---- update check through the github.com redirect (no API rate limit)
+class _Redirect:
+    def __init__(self, location="", status=302):
+        self.status_code, self.headers = status, {"Location": location}
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+def test_update_check_reads_the_tag_from_the_releases_latest_redirect(monkeypatch):
+    import requests
+    from decknxmods import __version__, updates
+    seen = []
+
+    def head(url, **kw):
+        seen.append(("HEAD", url, kw.get("allow_redirects")))
+        return _Redirect("https://github.com/NaxsiuTv/deck-nx-mods/releases/tag/v99.1.2.3")
+    monkeypatch.setattr(requests, "head", head)
+    monkeypatch.setattr(requests, "get", lambda *a, **k: (_ for _ in ()).throw(AssertionError("API must not be used")))
+    info = updates.check_app_update("NaxsiuTv/deck-nx-mods")
+    assert seen == [("HEAD", "https://github.com/NaxsiuTv/deck-nx-mods/releases/latest", False)]
+    assert info["latest"] == "99.1.2.3" and info["newer"] is True
+    base = "https://github.com/NaxsiuTv/deck-nx-mods/releases/download/v99.1.2.3/DeckNxMods-99.1.2.3-steamos-x86_64.tar.gz"
+    assert info["asset"]["url"] == base and info["sha_asset"]["url"] == base + ".sha256"
+    assert info["asset"]["name"] == "DeckNxMods-99.1.2.3-steamos-x86_64.tar.gz" and info["url"].endswith("/tag/v99.1.2.3")
+    monkeypatch.setattr(requests, "head", lambda *a, **k: _Redirect(f".../releases/tag/v{__version__}"))
+    assert updates.check_app_update("o/r")["newer"] is False
+
+
+def test_update_check_falls_back_to_get_then_to_the_api(monkeypatch, tmp_path):
+    import requests
+    from decknxmods import config, updates
+    monkeypatch.setattr(config, "CACHE_DIR", str(tmp_path))
+    order = []
+    monkeypatch.setattr(requests, "head", lambda *a, **k: order.append("head") or (_ for _ in ()).throw(requests.ConnectionError("x")))
+    monkeypatch.setattr(requests, "get", lambda url, **k: order.append("get") or _Redirect("/o/r/releases/tag/v7.0.0"))
+    assert updates.check_app_update("o/r")["latest"] == "7.0.0" and order == ["head", "get"]
+    # both web requests inconclusive (404 = private repo): the API is the fallback, and it uses the ETag
+    order.clear()
+
+    class Api:
+        def __init__(self, status, etag="", data=None):
+            self.status_code, self.headers, self._d = status, ({"ETag": etag} if etag else {}), data
+
+        def json(self):
+            return self._d
+
+        def raise_for_status(self):
+            pass
+    sent = []
+    monkeypatch.setattr(requests, "head", lambda *a, **k: _Redirect("", 404))
+
+    def get(url, headers=None, **k):
+        if "api.github.com" not in url:
+            return _Redirect("", 404)
+        sent.append(headers.get("If-None-Match"))
+        if headers.get("If-None-Match"):
+            return Api(304)
+        return Api(200, '"abc"', {"tag_name": "v8.0.0", "html_url": "u", "assets": [], "body": ""})
+    monkeypatch.setattr(requests, "get", get)
+    assert updates.check_app_update("o/r")["latest"] == "8.0.0"
+    assert updates.check_app_update("o/r")["latest"] == "8.0.0"                              # 304 served from the cache
+    assert sent == [None, '"abc"']
+
+
+def test_update_check_errors_and_web_assets_are_downloadable(monkeypatch):
+    import requests
+    from decknxmods import selfupdate, updates
+    monkeypatch.setattr(requests, "head", lambda *a, **k: _Redirect("https://github.com/o/r/releases"))   # no release yet
+    with pytest.raises(RuntimeError, match="No releases"):
+        updates.check_app_update("o/r")
+    def boom(*a, **k):
+        raise requests.ConnectionError("offline")
+    monkeypatch.setattr(requests, "head", boom)
+    monkeypatch.setattr(requests, "get", boom)
+    with pytest.raises(RuntimeError, match="Network error"):
+        updates.check_app_update("o/r")
+    sent = {}
+
+    class Dl:
+        headers = {"Content-Length": "3"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, n):
+            return [b"abc"]
+    monkeypatch.setattr(requests, "get", lambda url, headers=None, **k: sent.update(h=headers) or Dl())
+    asset = {"name": "a.tar.gz", "url": "https://github.com/o/r/releases/download/v1/a.tar.gz", "web": True}
+    import tempfile, os
+    with tempfile.TemporaryDirectory() as d:
+        selfupdate.download(asset, os.path.join(d, "a"), token="SECRET")
+        assert "Authorization" not in sent["h"] and "Accept" not in sent["h"]               # public URL: no token sent
+        updates.download_app_asset(asset, "SECRET", directory=d)
+        assert "Authorization" not in sent["h"]

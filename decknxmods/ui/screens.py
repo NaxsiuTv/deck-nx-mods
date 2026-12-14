@@ -376,10 +376,11 @@ class ModDetailScreen(Screen):
     PILL = "Posts \u00b7 Bugs \u00b7 Logs \u00b7 Stats"
     SECTIONS = (("Posts", "posts"), ("Bugs", "bugs"), ("Logs", "logs"), ("Stats", "stats"))
 
-    def __init__(self, app, game: GameProfile, mod: dict):
+    def __init__(self, app, game: GameProfile, mod: dict, source_collection_screen=None):
         super().__init__(app)
         self.game = game
         self.mod = dict(mod)
+        self.source_collection_screen = source_collection_screen   # opened from a collection: go back there after a download
         self.files: list[dict] = []
         self.show_old = False
         self.loading = True
@@ -939,9 +940,10 @@ class SettingsScreen(Screen):
                      desc="Show the button hints (A / B / X / Y) in the bar at the bottom of each screen."),
             ]),
             ("Diagnostics", [
-                dict(kind="button", label="Report Error to GitHub", button="Report", fn=self.report_github,
-                     desc="Cleans the last log lines of your API key, account name, home folder and Steam ID, copies "
-                          "them to the clipboard and opens a pre-filled GitHub issue in your browser."),
+                dict(kind="button", label="Report Error (Save Log & GitHub)", button="Report", fn=self.report_github,
+                     desc="Cleans the last log lines of your API key, account name, home folder and Steam ID, saves "
+                          "them to ~/Downloads/DeckNxMods-error-report.txt, copies them to the clipboard and opens a "
+                          "pre-filled GitHub issue. No GitHub account needed: just send the saved file."),
                 dict(kind="button", label="Report a problem", button="Open", fn=self.report,
                      desc="Review the diagnostic report and export anonymized logs to ~/Downloads."),
                 dict(kind="button", label="Steam libraries", value=str(len(self.app.library_paths())),

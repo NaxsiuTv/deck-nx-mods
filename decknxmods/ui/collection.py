@@ -168,7 +168,8 @@ class CollectionScreen(Screen):
     def open_mod(self, m: dict) -> None:
         self.app.push(ModDetailScreen(self.app, self.game, {"mod_id": m["mod_id"], "name": m["name"],
                                                             "thumbnail": m.get("thumbnail", ""),
-                                                            "author": m.get("author", "")}))
+                                                            "author": m.get("author", "")},
+                                       source_collection_screen=self))
 
     # -------------------------------------------------------------- install
     def install(self) -> None:

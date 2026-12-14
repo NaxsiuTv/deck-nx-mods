@@ -59,24 +59,67 @@ def is_chromium(name: str) -> bool:
     return name in CHROMIUM_IDS or name in CHROMIUM_BINS
 
 
-def browser_command(url: str) -> tuple[list[str], str]:
-    """(argv, name) of the best browser to open ``url`` with, including the flags that make touch scroll the page."""
+FIREFOX_WAYLAND_ENV = "MOZ_ENABLE_WAYLAND"
+WAYLAND_FLAGS = ("--ozone-platform=wayland", "--enable-features=UseOzonePlatform")   # Chromium family
+NEW_WINDOW = "--new-window"                    # Firefox: open the mod page in its own window, not as an extra tab
+
+
+def _gamescope_running() -> bool:
+    try:
+        for pid in os.listdir("/proc"):
+            if pid.isdigit():
+                try:
+                    with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as fh:
+                        if fh.read().strip().startswith("gamescope"):
+                            return True
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return False
+
+
+def is_wayland(environ=None, gamescope=None) -> bool:
+    """Gaming Mode (Gamescope) turns touch into emulated mouse clicks for X11 / XWayland windows; only native Wayland
+    windows get real touch gestures. True for a Wayland session (``WAYLAND_DISPLAY`` / ``XDG_SESSION_TYPE``) or a
+    running ``gamescope``."""
+    env = os.environ if environ is None else environ
+    if env.get("WAYLAND_DISPLAY") or (env.get("XDG_SESSION_TYPE") or "").lower() == "wayland":
+        return True
+    return bool(_gamescope_running() if gamescope is None else gamescope())
+
+
+def _flags(name: str, wayland: bool) -> tuple[list[str], list[str]]:
+    """(flatpak --env options, flags after the program name) that make touch scroll the page in ``name``."""
+    env_opts: list[str] = []
+    flags: list[str] = []
+    if is_firefox(name):
+        env_opts.append(f"--env={FIREFOX_TOUCH_ENV}=1")
+        if wayland:
+            env_opts.append(f"--env={FIREFOX_WAYLAND_ENV}=1")
+            flags.append(NEW_WINDOW)
+    elif is_chromium(name):
+        if wayland:
+            flags.extend(WAYLAND_FLAGS)
+        flags.append(TOUCH_FLAG)
+    return env_opts, flags
+
+
+def browser_command(url: str, wayland: bool | None = None) -> tuple[list[str], str]:
+    """(argv, name) of the best browser to open ``url`` with, including the flags that make touch scroll the page
+    (native Wayland mode inside Gaming Mode)."""
+    wl = is_wayland() if wayland is None else wayland
     for app_id, binaries in BROWSERS:
         if flatpak_installed(app_id):
-            argv = ["flatpak", "run"]
-            if is_firefox(app_id):
-                argv.append(f"--env={FIREFOX_TOUCH_ENV}=1")
-            argv.append(app_id)
-            if is_chromium(app_id):
-                argv.append(TOUCH_FLAG)
-            return argv + [url], app_id
+            env_opts, flags = _flags(app_id, wl)
+            return ["flatpak", "run", *env_opts, app_id, *flags, url], app_id
     for _app_id, binaries in BROWSERS:
         for b in binaries:
             if shutil.which(b):
-                return [b] + ([TOUCH_FLAG] if is_chromium(b) else []) + [url], b
+                return [b, *_flags(b, wl)[1], url], b
     for b in EXTRA_SYSTEM:
         if shutil.which(b):
-            return [b, TOUCH_FLAG, url], b
+            return [b, *_flags(b, wl)[1], url], b
     return ["xdg-open", url], "xdg-open"
 
 
@@ -86,6 +129,8 @@ def _env(name: str = "") -> dict:
         env.pop(var, None)           # a browser started from a Steam game must not load the overlay into itself
     if is_firefox(name):
         env[FIREFOX_TOUCH_ENV] = "1"
+        if is_wayland():
+            env[FIREFOX_WAYLAND_ENV] = "1"
     return env
 
 
@@ -234,6 +279,46 @@ def last_launch() -> Launch | None:
     return _last
 
 
+PROCESS_NAMES = {"firefox": ("firefox", "firefox-bin"), "chrome": ("chrome", "google-chrome"), "brave": ("brave",),
+                 "edge": ("msedge", "microsoft-edge"), "chromium": ("chromium", "chrome")}
+
+
+def _process_family(name: str) -> str:
+    low = name.lower()
+    for key in ("firefox", "brave", "edge", "chromium", "chrome"):
+        if key in low:
+            return key
+    return ""
+
+
+def process_running(name: str, proc_dir: str = "/proc") -> bool | None:
+    """Is a process of this browser running (works for native Wayland windows that xdotool cannot see)? None when
+    /proc cannot be read."""
+    wanted = PROCESS_NAMES.get(_process_family(name))
+    if not wanted:
+        return None
+    try:
+        pids = [p for p in os.listdir(proc_dir) if p.isdigit()]
+    except OSError:
+        return None
+    for pid in pids:
+        try:
+            with open(os.path.join(proc_dir, pid, "comm"), encoding="utf-8", errors="replace") as fh:
+                if fh.read().strip() in wanted:
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def browser_running(name: str) -> bool | None:
+    """True when the browser already has a window or a process; None when that cannot be told at all."""
+    w, p = window_exists(name), process_running(name)
+    if w or p:
+        return True
+    return None if (w is None and p is None) else False
+
+
 def window_exists(name: str, run=subprocess.run, which=shutil.which, x11=_x11_op) -> bool | None:
     """Is a window of this browser open? None when it cannot be told (no tools and no X server)."""
     classes = WINDOW_CLASSES.get(name)
@@ -263,9 +348,42 @@ def window_exists(name: str, run=subprocess.run, which=shutil.which, x11=_x11_op
     return False if known else None
 
 
-def close_launched(run=subprocess.run, which=shutil.which, x11=_x11_op) -> bool:
+CLOSE_GRACE_SECONDS = 1.5            # how long a polite close may take before the browser is killed
+
+
+def _alive(launch: "Launch") -> bool:
+    proc = launch.proc
+    try:
+        return proc is not None and proc.poll() is None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _hard_kill(launch: "Launch", run, which, sleep) -> bool:
+    """End the browser at once (e.g. stuck on Firefox's "Close 2 tabs?" dialog): flatpak kill, else SIGTERM then
+    SIGKILL for the process DeckNxMods started."""
+    done = False
+    try:
+        if "." in launch.name and which("flatpak"):
+            done = run(["flatpak", "kill", launch.name], env=_env(), timeout=10, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        proc = launch.proc
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            sleep(0.5)
+            if proc.poll() is None:
+                proc.kill()
+            done = True
+    except (OSError, subprocess.SubprocessError) as e:
+        log.info("Could not end the browser: %s", e)
+    return done
+
+
+def close_launched(run=subprocess.run, which=shutil.which, x11=_x11_op, sleep=time.sleep,
+                   clock=time.monotonic, grace: float = CLOSE_GRACE_SECONDS) -> bool:
     """Close the browser DeckNxMods started (never one that was already running): a polite window close first
-    (xdotool, wmctrl, X11 _NET_CLOSE_WINDOW), then ending the process. Returns True when something was closed."""
+    (xdotool, wmctrl, X11 _NET_CLOSE_WINDOW); when the process is still there after ``grace`` seconds (a "Close
+    multiple tabs?" dialog) it is killed. Returns True when something was closed."""
     global _last
     launch = _last
     if launch is None or not launch.we_started:
@@ -291,16 +409,14 @@ def close_launched(run=subprocess.run, which=shutil.which, x11=_x11_op) -> bool:
             done = bool(x11("close", classes))
         except Exception as e:  # noqa: BLE001
             log.info("X11 close unavailable: %s", e)
-    if not done:                                         # last resort: end the browser process
-        try:
-            if "." in launch.name and which("flatpak"):
-                done = run(["flatpak", "kill", launch.name], env=_env(), timeout=10, stdin=subprocess.DEVNULL,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-            elif launch.proc is not None and launch.proc.poll() is None:
-                launch.proc.terminate()
-                done = True
-        except (OSError, subprocess.SubprocessError) as e:
-            log.info("Could not end the browser: %s", e)
+    if done:                                             # give the window a moment to go away
+        deadline = clock() + grace
+        while _alive(launch) and clock() < deadline:
+            sleep(0.1)
+    if not done or _alive(launch):                       # nothing worked / blocked by a dialog: end the process
+        killed = _hard_kill(launch, run, which, sleep)
+        log.info("Browser did not close politely - killed: %s", killed)
+        done = done or killed
     log.info("Browser closed after the download: %s", done)
     return done
 
@@ -358,7 +474,7 @@ def open_external(url: str) -> str:
     global _last
     argv, name = browser_command(url)
     prev = _last
-    running = window_exists(name)               # True / False / None (cannot tell)
+    running = browser_running(name)             # True / False / None (cannot tell)
     ours = (running is False) or bool(prev and prev.we_started and prev.name == name and running)
     proc = None
     try:

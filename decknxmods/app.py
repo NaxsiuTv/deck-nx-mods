@@ -63,6 +63,7 @@ class App:
                                          on_event=lambda kind, task: self.call_soon(
                                              lambda: self._on_task_event(kind, task)))
         self._nxm_poll = 0.0
+        self.wait_source = None                      # CollectionScreen to return to after a Free-account download
         self.wait_screen = None                     # BrowserWaitScreen while waiting for a Free-account download
         self.dl_watch = None                        # DownloadWatcher after "Download from Mod Page"
         self._watch_poll = 0.0
@@ -420,6 +421,8 @@ class App:
         """Free accounts: the Files tab of the mod in the browser, and watch ~/Downloads for a manual download."""
         from .ui.extra import BrowserWaitScreen
         url = f"https://www.nexusmods.com/{game.nexus_domain}/mods/{mod['mod_id']}?tab=files"
+        self.wait_source = next((s.source_collection_screen for s in reversed(self.stack)
+                                 if hasattr(s, "source_collection_screen")), None)   # mod page opened from a collection
         if self.open_external(url):
             self.watch_manual_downloads(game, mod)
             if self.wait_screen is None or self.wait_screen not in self.stack:
@@ -450,10 +453,17 @@ class App:
         """The nxm:// link or a manual download arrived: close the waiting screen and show the Downloads tab."""
         self.after_browser_download()
         ws, self.wait_screen = self.wait_screen, None
+        source, self.wait_source = self.wait_source, None
         if ws is None or ws not in self.stack:
             return
         self.stack.remove(ws)
         self.inputs.reset()
+        if source is not None and source in self.stack:      # the mod was opened from a collection: back to its list
+            del self.stack[self.stack.index(source) + 1:]
+            name = (getattr(ws, "mod", None) or {}).get("name") or "the mod"
+            self.toast(f"Download started: {name} - back in the collection", "ok", 5)
+            self.stack[-1].on_resume()
+            return
         from .ui.gamescreen import GameScreen
         idx = next((i for i, s in enumerate(self.stack)
                     if isinstance(s, GameScreen) and getattr(s, "game", None) is game), None)
@@ -521,14 +531,18 @@ class App:
             return
         opened = self.open_external(info["url"])
         lines = ["The report was cleaned of your API key, account name, home folder and Steam ID."]
-        lines.append("It is in your clipboard - press Ctrl+V / Paste in the GitHub form." if info["copied"]
-                     else "The clipboard is not available here.")
         if info["path"]:
-            lines.append("Saved to: " + info["path"].replace(os.path.expanduser("~"), "~")
-                         + "\n(no GitHub account? paste it on the Nexus Mods page instead)")
+            shown = info["path"].replace(os.path.expanduser("~"), "~")
+            lines.append(f"Already saved to {shown}"
+                         + (" and copied to the clipboard." if info["copied"] else " (the clipboard is not available here)."))
+            lines.append("You do not need a GitHub account: just send that file to the developer. "
+                         "With an account, paste it into the issue form that opens in the browser.")
+        else:
+            lines.append("It is in your clipboard - press Ctrl+V / Paste in the GitHub form." if info["copied"]
+                         else "The clipboard is not available here.")
         if not opened:
             lines.append("The browser could not be opened - open the file above and report it manually.")
-        message(self, "Report Error to GitHub", "\n\n".join(lines))
+        message(self, "Report Error (Save Log & GitHub)", "\n\n".join(lines))
 
     def offer_report(self, error: str) -> None:
         """After a crash-type error: a dialog (controller friendly) with Report Error to GitHub / Dismiss."""

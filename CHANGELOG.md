@@ -3,6 +3,28 @@
 All notable changes to DeckNxMods, newest first. Download releases from the
 [Releases](https://github.com/NaxsiuTv/deck-nx-mods/releases) page.
 
+## New in 0.5.13.11
+
+- **Real finger scrolling in Gaming Mode** - under Gamescope, X11 / XWayland windows only get emulated mouse clicks.
+  When a Wayland session (or `gamescope`) is detected the browser is started natively on Wayland: Firefox with
+  `MOZ_ENABLE_WAYLAND=1` and `MOZ_USE_XINPUT2=1` (Flatpak `--env=` and process environment) plus `--new-window` (no
+  extra empty tab next to the mod page); Chrome / Brave / Edge / Chromium with `--ozone-platform=wayland`,
+  `--enable-features=UseOzonePlatform` and `--touch-events=enabled`.
+- **"Close browser" no longer hangs on "Close 2 tabs?"** - after the polite window close DeckNxMods waits at most
+  1.5 s; if the browser it started is still running it is ended (`flatpak kill`, or SIGTERM then SIGKILL) and the
+  DeckNxMods window gets the focus back. A browser that was already open before is still never touched (checked by
+  window *and* process, so native Wayland windows count too).
+- **Back to the collection after a Free download** - a mod page opened from a collection returns to the collection
+  list once the download is caught (short "Download started" toast), so the next mod is one tap away. Mods opened
+  elsewhere still land on the Downloads tab.
+- **Update check without the GitHub API limit** - the latest version is read from the redirect of
+  `github.com/<repo>/releases/latest` (HEAD, then GET) and the package / `.sha256` URLs are built from the tag, so
+  *"GitHub rejected the request (rate limit)"* is gone. `api.github.com` is only a fallback and uses `ETag` /
+  `If-None-Match`.
+- **Clearer error report** - the button is now *Report Error (Save Log & GitHub)* and the message says the cleaned
+  report is already saved in `~/Downloads/DeckNxMods-error-report.txt` and copied to the clipboard: no GitHub account
+  needed, just send the file.
+
 ## New in 0.5.13.10
 
 - **New setting: Settings > Downloads & Storage > After browser download** - what happens once DeckNxMods catches the

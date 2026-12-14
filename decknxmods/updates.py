@@ -1,10 +1,12 @@
 """Update checks: installed mods (Nexus API) and new DeckNxMods releases (GitHub)."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
 from dataclasses import dataclass
+from urllib.parse import quote, unquote
 
 import requests
 
@@ -96,18 +98,104 @@ def _headers(token: str = "") -> dict:
     return h
 
 
-def check_app_update(repo: str, token: str = "", timeout: float = 15) -> dict:
-    """Returns {"latest": "0.3.0", "newer": bool, "url": ..., "asset": {...}|None, "notes": str}."""
+class NetworkDown(RuntimeError):
+    """The release page could not be reached at all (no point in trying the API as well)."""
+
+
+_TAG_IN_URL = re.compile(r"/releases/tag/([^/?#]+)")
+_REDIRECTS = (301, 302, 303, 307, 308)
+
+
+def _web_latest(repo: str, timeout: float = 15) -> str | None:
+    """Latest release tag from the redirect of https://github.com/<repo>/releases/latest - a plain web request that
+    does not count against the 60 requests / hour API limit. Returns the tag, "" when the repository has no release,
+    None when the answer was inconclusive (so the caller may try the API)."""
+    url = f"https://github.com/{repo}/releases/latest"
+    headers = {"User-Agent": f"{APP_NAME}/{__version__}"}
+    last_error: Exception | None = None
+    for method in ("head", "get"):
+        try:
+            r = getattr(requests, method)(url, headers=headers, timeout=timeout, allow_redirects=False)
+        except requests.RequestException as e:
+            last_error = e
+            continue
+        try:
+            if r.status_code in _REDIRECTS:
+                m = _TAG_IN_URL.search(r.headers.get("Location", "") or "")
+                return unquote(m.group(1)) if m else ""        # redirected to /releases: nothing published yet
+            if r.status_code == 404:
+                return None                                    # private / unknown: let the API (with a token) decide
+        finally:
+            close = getattr(r, "close", None)
+            if close:
+                close()
+    if last_error is not None:
+        raise NetworkDown(f"Network error: {last_error}") from last_error
+    return None
+
+
+def _release_from_tag(repo: str, tag: str) -> dict:
+    ver = tag.lstrip("vV")
+    base = f"https://github.com/{repo}/releases/download/{quote(tag)}"
+    name = f"{APP_NAME}-{ver}-steamos-x86_64.tar.gz"
+    return {"latest": ver, "newer": is_newer_release(ver, __version__),
+            "url": f"https://github.com/{repo}/releases/tag/{quote(tag)}",
+            "asset": {"name": name, "url": f"{base}/{name}", "size": 0, "web": True},
+            "sha_asset": {"name": name + ".sha256", "url": f"{base}/{name}.sha256", "size": 0, "web": True},
+            "notes": ""}
+
+
+def _etag_cache_path() -> str:
+    return os.path.join(config.CACHE_DIR, "release-etag.json")
+
+
+def _api_latest(repo: str, token: str = "", timeout: float = 15) -> dict:
+    """api.github.com fallback. Sends If-None-Match with the stored ETag: a 304 answer is free of rate limit."""
+    headers = _headers(token)
+    cache: dict = {}
     try:
-        r = requests.get(f"https://api.github.com/repos/{repo}/releases/latest", headers=_headers(token), timeout=timeout)
+        with open(_etag_cache_path(), encoding="utf-8") as fh:
+            cache = json.load(fh)
+    except (OSError, ValueError):
+        cache = {}
+    if cache.get("repo") == repo and cache.get("etag") and cache.get("data"):
+        headers["If-None-Match"] = cache["etag"]
+    else:
+        cache = {}
+    try:
+        r = requests.get(f"https://api.github.com/repos/{repo}/releases/latest", headers=headers, timeout=timeout)
     except requests.RequestException as e:
         raise RuntimeError(f"Network error: {e}") from e
+    if r.status_code == 304 and cache:
+        return cache["data"]
     if r.status_code == 404:
         raise RuntimeError("No releases found (the repository may be private - update checks need access).")
     if r.status_code in (401, 403):
         raise RuntimeError("GitHub rejected the request (rate limit or missing access).")
     r.raise_for_status()
     data = r.json()
+    etag = (getattr(r, "headers", None) or {}).get("ETag")
+    if etag:
+        try:
+            os.makedirs(config.CACHE_DIR, exist_ok=True)
+            with open(_etag_cache_path(), "w", encoding="utf-8") as fh:
+                json.dump({"repo": repo, "etag": etag, "data": data}, fh)
+        except OSError:
+            pass
+    return data
+
+
+def check_app_update(repo: str, token: str = "", timeout: float = 15) -> dict:
+    """Returns {"latest": "0.3.0", "newer": bool, "url": ..., "asset": {...}|None, "notes": str}.
+
+    The tag comes from the redirect of github.com/<repo>/releases/latest (no API rate limit) and the package URLs are
+    built from it; the GitHub API (with ETag caching) is only the fallback."""
+    tag = _web_latest(repo, timeout)
+    if tag:
+        return _release_from_tag(repo, tag)
+    if tag == "":
+        raise RuntimeError("No releases found.")
+    data = _api_latest(repo, token, timeout)
     tag = (data.get("tag_name") or "").lstrip("vV")
     asset = next((a for a in data.get("assets", []) if a.get("name", "").endswith(".tar.gz")), None)
     sha = next((a for a in data.get("assets", []) if asset and a.get("name") == asset["name"] + ".sha256"), None)
@@ -119,8 +207,9 @@ def download_app_asset(asset: dict, token: str = "", directory: str | None = Non
     directory = directory or os.path.expanduser("~/Downloads")
     os.makedirs(directory, exist_ok=True)
     dest = os.path.join(directory, asset["name"])
-    h = _headers(token)
-    h["Accept"] = "application/octet-stream"
+    h = {"User-Agent": f"{APP_NAME}/{__version__}"} if asset.get("web") else _headers(token)
+    if not asset.get("web"):
+        h["Accept"] = "application/octet-stream"
     with requests.get(asset["url"], headers=h, stream=True, timeout=30) as r:
         r.raise_for_status()
         total = int(r.headers.get("Content-Length") or asset.get("size") or 0)

@@ -129,7 +129,9 @@ def install_payload(payload: str, target: str) -> None:
 
 def download(asset: dict, dest: str, token: str = "", progress=None) -> str:
     h = {"Accept": "application/octet-stream", "User-Agent": "DeckNxMods"}
-    if token:
+    if asset.get("web"):                                    # public github.com/.../releases/download/... URL
+        h = {"User-Agent": "DeckNxMods"}
+    elif token:
         h["Authorization"] = f"Bearer {token}"
     with requests.get(asset["url"], headers=h, stream=True, timeout=30) as r:
         r.raise_for_status()
