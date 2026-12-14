@@ -3010,3 +3010,54 @@ def test_no_polish_ui_strings_left():
     bad = [f"{f.name}:{i}" for f in root.rglob("*.py") for i, ln in enumerate(f.read_text(encoding="utf-8").splitlines(), 1)
            if pl.search(ln) and not ln.lstrip().startswith("#")]
     assert not bad, bad
+
+
+def _vdf_entry(**kw):
+    base = {"AppName": "DeckNxMods", "Exe": '"/home/deck/.local/share/DeckNxMods/app/DeckNxMods"'}
+    base.update(kw)
+    return base
+
+
+def test_refresh_art_uses_the_appid_stored_in_shortcuts_vdf(tmp_path, monkeypatch):
+    """A shortcut added by hand / by an old version has an appid we would not compute: art must go to ITS id."""
+    from decknxmods import art, steam_shortcuts as sc
+    cfg = tmp_path / "userdata" / "1" / "config"
+    cfg.mkdir(parents=True)
+    monkeypatch.setattr(sc, "userdata_config_dirs", lambda: [str(cfg)])
+    art_dir = tmp_path / "art"
+    art.export_art(str(art_dir))
+    stored = -1234567891                                        # Steam stores appid as signed 32-bit
+    (cfg / "shortcuts.vdf").write_bytes(sc.dumps({"shortcuts": {
+        "0": {"AppName": "Other game", "Exe": '"/x/other"', "appid": 5},
+        "1": _vdf_entry(appid=stored)}}))
+    assert sc.refresh_art("/somewhere/else/DeckNxMods", str(art_dir)) == 5
+    uid = stored & 0xFFFFFFFF
+    grid = cfg / "grid"
+    assert (grid / f"{uid}_hero.png").is_file() and (grid / f"{uid}p.png").is_file()
+    assert not (grid / "5p.png").exists()                       # other shortcuts are left alone
+    computed = sc.shortcut_id('"/somewhere/else/DeckNxMods"', "DeckNxMods")
+    assert not (grid / f"{computed}_hero.png").exists()
+
+
+def test_refresh_art_matches_by_exe_and_falls_back_to_computed_id(tmp_path, monkeypatch):
+    from decknxmods import art, steam_shortcuts as sc
+    cfg = tmp_path / "userdata" / "1" / "config"
+    cfg.mkdir(parents=True)
+    monkeypatch.setattr(sc, "userdata_config_dirs", lambda: [str(cfg)])
+    art_dir = tmp_path / "art"
+    art.export_art(str(art_dir))
+    exe = str(tmp_path / "app" / "DeckNxMods")
+    # renamed shortcut, no stored appid: found through its Exe, id computed the way Steam does
+    (cfg / "shortcuts.vdf").write_bytes(sc.dumps({"shortcuts": {"0": {"AppName": "Mod manager", "Exe": f'"{exe}"'}}}))
+    assert sc.refresh_art(exe, str(art_dir)) == 5
+    assert (cfg / "grid" / f"{sc.shortcut_id(chr(34) + exe + chr(34), 'Mod manager')}_hero.png").is_file()
+    # unreadable shortcuts.vdf must not crash an update
+    (cfg / "shortcuts.vdf").write_bytes(b"garbage")
+    assert sc.refresh_art(exe, str(art_dir)) == 5               # falls back to the computed id
+
+
+def test_install_script_always_refreshes_artwork_after_steam_step():
+    import pathlib
+    src = (pathlib.Path(__file__).resolve().parent.parent / "packaging" / "install.sh").read_text(encoding="utf-8")
+    tail = src[src.index("--add-to-steam"):]
+    assert any(ln.startswith('"$BIN" --refresh-steam-art') for ln in tail.splitlines())   # top level, not inside an if

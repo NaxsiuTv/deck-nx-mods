@@ -103,11 +103,46 @@ def install_grid_art(cfg: str, sid: int, art_dir: str) -> int:
     return n
 
 
+def existing_shortcut_ids(cfg: str, exe_path: str, name: str = APP_NAME) -> set[int]:
+    """Grid ids of the DeckNxMods shortcut(s) really stored in this user's shortcuts.vdf.
+
+    Steam names the artwork after the shortcut's own ``appid``, which is NOT always the id we would compute: a shortcut
+    added by hand, by an older version or from another path has a different one. So read it back instead of guessing:
+    an entry counts when its name matches or its Exe is this very executable.
+    """
+    path = os.path.join(cfg, "shortcuts.vdf")
+    try:
+        with open(path, "rb") as fh:
+            entries = (loads(fh.read()).get("shortcuts") or {}).values()
+    except (OSError, ValueError, IndexError, struct.error):
+        return set()
+    here = os.path.normcase(os.path.abspath(exe_path))
+    ids: set[int] = set()
+    for v in entries:
+        if not isinstance(v, dict):
+            continue
+        ename = v.get("AppName") or v.get("appname") or ""
+        exe = (v.get("Exe") or v.get("exe") or "").strip()
+        if ename != name and os.path.normcase(os.path.abspath(exe.strip('"'))) != here:
+            continue
+        raw = v.get("appid")
+        if isinstance(raw, int) and raw:
+            ids.add(raw & 0xFFFFFFFF)
+        elif exe:
+            ids.add(shortcut_id(exe, ename))
+    return ids
+
+
 def refresh_art(exe_path: str, art_dir: str, name: str = APP_NAME) -> int:
     """Re-install the artwork for an EXISTING shortcut (no shortcuts.vdf change, safe while Steam runs)."""
-    sid = shortcut_id(f'"{exe_path}"', name)
-    return sum(install_grid_art(cfg, sid, art_dir) for cfg in userdata_config_dirs()
-               if os.path.isfile(os.path.join(cfg, "shortcuts.vdf")))
+    n = 0
+    for cfg in userdata_config_dirs():
+        if not os.path.isfile(os.path.join(cfg, "shortcuts.vdf")):
+            continue
+        ids = existing_shortcut_ids(cfg, exe_path, name) or {shortcut_id(f'"{exe_path}"', name)}
+        for sid in sorted(ids):
+            n += install_grid_art(cfg, sid, art_dir)
+    return n
 
 
 def add_shortcut(exe_path: str, art_dir: str | None = None, name: str = APP_NAME,

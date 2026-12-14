@@ -144,10 +144,9 @@ if [[ $ADD_STEAM -eq 1 ]]; then
   fi
 fi
 
-# Updating without touching shortcuts.vdf (no Steam restart needed): make sure the library artwork is the new one.
-if [[ $ADD_STEAM -eq 0 ]]; then
-  "$BIN" --refresh-steam-art 2>/dev/null || true
-fi
+# Always (re)install the library artwork for the shortcut that exists in Steam - on a fresh install, on an update and
+# when the shortcut could not be added automatically. Needs no Steam restart; harmless when there is no shortcut.
+"$BIN" --refresh-steam-art || echo "Could not refresh the Steam artwork."
 
 echo
 say "Done! Find DeckNxMods in your Steam library (category: Non-Steam Games)."
